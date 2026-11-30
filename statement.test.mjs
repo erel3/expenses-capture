@@ -121,3 +121,31 @@ test('a manual cash entry with a card payment\'s amount stays its own payment', 
   assert.equal(out.filter((p) => p.kzt === 12722).length, 2) // RYADOM by card + the cash coffee
   assert.equal(out.filter((p) => p.kzt === 1400).length, 3) // two ИП ТЕСТ coffees + the typed one
 })
+
+test('a Kaspi push with a heading before "Покупка:" takes the merchant from the line after it', () => {
+  const r = lib.parse({ time: '2026-11-26T20:08:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
+    body: 'Банк продавца обрабатывает вашу покупку\nПокупка: 10 400 ₸\nQULPYNAI\nДоступно: 1 ₸' })
+  assert.deepEqual([r.merchant, r.kzt], ['QULPYNAI', 10400])
+})
+
+test('a typed entry folds into the same-name statement purchase of the day before (typed after midnight)', () => {
+  // issued on the 28th, so the 25th is a whole day of the statement
+  const day = lines(statement('25.11.26', '27.11.26', ['25.11.26 - 12 815,00 ₸ Покупка LANGAME', '25.11.26 - 12 815,00 ₸ Покупка OTHER SHOP'])
+    .replace('от 25 ноября 2026', 'от 28 ноября 2026'))
+  const typed = JSON.stringify({ time: '2026-11-26T00:02:00+05:00', app: 'Manual', title: 'Langame', subtitle: 'games', body: '12815' })
+  const report = []
+  const out = lib.reparseLines([day, typed].join('\n'), '', report)
+  const langame = out.filter((p) => p.kzt === 12815)
+  assert.equal(langame.length, 2) // LANGAME (with the typed one folded in) + OTHER SHOP, not three
+  const folded = langame.find((p) => p.merchant === 'LANGAME')
+  assert.deepEqual([folded.category, folded.merged], ['games', ['Manual']])
+  assert.equal(report.filter((r) => r.event === 'manual folded').length, 1)
+})
+
+test('the merge report names every push a statement did not list', () => {
+  const push = JSON.stringify({ time: '2026-11-24T20:00:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
+    body: 'Покупка: 999 ₸\nNOT IN THE STATEMENT\nДоступно: 1 ₸' })
+  const report = []
+  lib.reparseLines([file, push].join('\n'), '', report)
+  assert.deepEqual(report.filter((r) => r.event.startsWith('push dropped')).map((r) => r.merchant), ['NOT IN THE STATEMENT'])
+})

@@ -72,7 +72,12 @@ const PARSERS = [
       )
       if (!m) return null
       const sign = m[1] === 'Покупка' ? 1 : -1
-      const merchant = (n.body.split(/\r?\n/)[1] || '').trim()
+      // The merchant is the line after "Покупка: …", wherever that line is: Kaspi sometimes puts a
+      // heading first ("Банк продавца обрабатывает вашу покупку\nПокупка: 10 400 ₸\nQULPYNAI", seen
+      // 2026-11-26, read as the merchant "Покупка: 10 400 ₸").
+      const lines = n.body.split(/\r?\n/)
+      const at = lines.findIndex((l) => /^(Покупка|Отмена покупки):/.test(l.trim()))
+      const merchant = (lines[at + 1] || '').trim()
       const hit = { amount: sign * number(m[2]), currency: m[3], merchant }
       return m[4] ? { ...hit, kzt: sign * number(m[4]) } : hit
     },
@@ -296,7 +301,7 @@ function categories(editsText) {
 // from `editsText` applied. Used by reparse.mjs and by the Expenses apps (run in JavaScriptCore),
 // so all count the same. A line that is not JSON (iCloud mid-sync, a torn append) is kept as a
 // push titled "unreadable line" rather than dropped or fatal.
-function reparseLines(text, editsText) {
+function reparseLines(text, editsText, report) {
   const edits = readEdits(editsText)
   // Every line first, then in time order: the files are read one after another (Mac-2026.json
   // sorts before archive-2026.json), and the duplicate rule below must meet each push after the
@@ -350,7 +355,14 @@ function reparseLines(text, editsText) {
     p.id = id
     out.push(p)
   }
-  return [...mergeStatements(out, statements).map((p) => applyEdits(p, edits)), ...unreadable]
+  return [...mergeStatements(out, statements, report).map((p) => applyEdits(p, edits)), ...unreadable]
+}
+
+// "2026-11-23" moved by `d` days.
+function shiftDay(day, d) {
+  const t = new Date(`${day}T12:00:00Z`)
+  t.setUTCDate(t.getUTCDate() + d)
+  return t.toISOString().slice(0, 10)
 }
 
 // The local day of a line ("2026-11-23"): what statements and pushes are matched by.
@@ -372,8 +384,9 @@ const sameMerchant = (a, b) => {
 // the same tenge on that day is folded into a statement TRANSFER the same way (never a cash entry,
 // never into a card purchase: those are two payments), its category kept when the row has none;
 // an unmatched manual entry stays (cash, another bank). Days no statement covers are left as they are.
-function mergeStatements(list, statements) {
+function mergeStatements(list, statements, report) {
   if (!statements.length) return list
+  const note = (event, p, row) => report?.push({ event, time: p.time, app: p.app, merchant: p.merchant, kzt: p.kzt, row: row?.merchant })
   const covered = (day) => statements.some((s) => s.from <= day && (day < s.to || (s.issued && day === s.to && s.issued > s.to)))
   const rows = new Map() // day -> statement payment rows
   for (const p of list) {
@@ -398,7 +411,9 @@ function mergeStatements(list, statements) {
     const day = dayOf(p)
     const kaspiPush = p.app !== 'Kaspi statement' && /kaspi/i.test(p.app) && p.title === 'Kaspi Gold' && p.amount !== undefined
     const manual = p.app === 'Manual' && p.amount !== undefined
-    if (!(kaspiPush || manual) || !covered(day)) {
+    // A typed entry may belong to the day before or after (typed after midnight).
+    const inReach = kaspiPush ? covered(day) : [-1, 0, 1].some((d) => covered(shiftDay(day, d)))
+    if (!(kaspiPush || manual) || !inReach) {
       out.push(p)
       continue
     }
@@ -406,15 +421,22 @@ function mergeStatements(list, statements) {
     if (kaspiPush) {
       const row = free.find((r) => sameMerchant(r.merchant, p.merchant)) || free[0]
       if (row) fold(row, p, { time: true })
+      note(row ? 'push folded' : 'push dropped (not in the statement)', p, row)
       continue // statement wins: a push the bank did not list is no payment of that card
     }
-    // Only into a transfer, and never a cash entry: a cash coffee of 1 500 ₸ on a day a card also
-    // paid 1 500 ₸ is two payments (what is typed by hand that a statement also lists is a transfer).
-    const row = p.category === 'cash' ? undefined : free.find((r) => r.transfer)
+    // A typed entry folds only into what it can be: a statement transfer of that day with the same
+    // tenge, or a statement purchase with the same tenge and the same name (typed "Langame", the
+    // bank's "LANGAME") on that day or one either side (typed after midnight). Never a cash entry,
+    // never a different name: a cash coffee of 1 500 ₸ and a card's 1 500 ₸ are two payments.
+    const near = [-1, 0, 1].flatMap((d) => rows.get(shiftDay(day, d)) || [])
+      .filter((r) => !used.has(r) && r.kzt === p.kzt && covered(dayOf(r)))
+    const row = p.category === 'cash' ? undefined
+      : (free.find((r) => r.transfer) || near.find((r) => !r.transfer && sameMerchant(r.merchant, p.merchant || p.title)))
     if (!row) {
       out.push(p)
       continue
     }
+    note('manual folded', p, row)
     fold(row, p, { time: false })
     if (p.category && (!row.category || row.category === 'transfers')) row.category = p.category
   }
