@@ -87,7 +87,7 @@ const PARSERS = [
     // Списано с Deposit Card **0000". A debit starts the body with a minus. A refund is titled
     // "Возврат денег за заказ Arbuz.kz" with "+588 ₸"; cashback ("Кешбэк за покупку", "+1 658,6 ₸")
     // is a plus too, so a plus counts only under a "Возврат" title. The merchant is what follows
-    // "за [заказ]" in the title, or the rest of a "Покупка Aws emea" / "Перевод Тестов Т." title (seen
+    // "за [заказ]" in the title, or the rest of a "Покупка Aws emea" / "Перевод Пример П." title (seen
     // 2026-12-02); a "Перевод" is a transfer, as in Kaspi statements.
     match: (n) => /freedom/i.test(n.app),
     parse(n) {
@@ -378,6 +378,7 @@ function reparseLines(text, editsText, report) {
     p.id = id
     out.push(p)
   }
+  foreignInTenge(out)
   return [...mergeStatements(out, statements, report).map((p) => applyEdits(p, edits)), ...unreadable]
 }
 
@@ -412,6 +413,38 @@ function ownRows(lines, statements, report) {
     }
   }
   return kept
+}
+
+// A Freedom payment in another currency prints no tenge ("Покупка Aws emea", "-125,74 $", seen
+// 2026-12-02), but every Freedom push prints the balance after it ("Доступно 1 000,00 ₸"): the
+// balance before (the previous Freedom push, within a day) minus the one after is what it cost.
+// An operation that sent no push (deposit interest) would spoil the difference, so it is trusted
+// only within 3% of the rate the bank gave for that currency within a week (Kaspi prints
+// "9,90 $ (4 554,59 ₸)"); otherwise the amount is converted at that rate. Owner, 2026-11-25:
+// approximate is fine, the rate of that day or week. Neither known: no tenge, as before.
+const DAY_MS = 86400000
+function foreignInTenge(list) {
+  const balance = (p) => {
+    const m = p.body.match(/Доступно:?\s*([\d\s]+(?:,\d+)?)\s*(?:₸|KZT)/)
+    return m ? number(m[1]) : undefined
+  }
+  const at = (p) => Date.parse(p.time) || 0
+  const rates = list.filter((p) => p.currency && p.currency !== '₸' && p.amount && p.kzt)
+  const rate = (p) => rates.filter((r) => r.currency === p.currency && Math.abs(at(r) - at(p)) <= 7 * DAY_MS)
+    .sort((a, b) => Math.abs(at(a) - at(p)) - Math.abs(at(b) - at(p)))
+    .map((r) => Math.abs(r.kzt / r.amount))[0]
+  let before
+  for (const p of list) {
+    if (!/freedom/i.test(p.app)) continue
+    const after = balance(p)
+    if (p.amount && p.currency && p.currency !== '₸' && p.kzt === undefined) {
+      const known = rate(p)
+      const spent = before && after !== undefined && at(p) - at(before.push) <= DAY_MS ? Math.round((before.value - after) * 100) / 100 : undefined
+      if (known && spent !== undefined && Math.sign(spent) === Math.sign(p.amount) && Math.abs(Math.abs(spent / p.amount) - known) <= 0.03 * known) p.kzt = spent
+      else if (known) p.kzt = Math.round(p.amount * known * 100) / 100
+    }
+    if (after !== undefined) before = { push: p, value: after }
+  }
 }
 
 // "2026-11-23" moved by `d` days.

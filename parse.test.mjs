@@ -179,3 +179,16 @@ test('a Kaspi push of money in: from a person a payback, else greyed', () => {
   const salary = parse({ ...kaspi, body: 'Пополнение: 300 000 ₸\nЗарплата' })
   assert.deepEqual([salary.kind, salary.kzt], ['income', 300000])
 })
+
+test('a Freedom payment in dollars costs the balance difference, checked against the week\'s rate', () => {
+  const line = (time, app, title, body) => JSON.stringify({ time, app, title, subtitle: '', body })
+  const kaspi = line('2026-12-02T18:05:00+05:00', 'Kaspi.kz', 'Kaspi Gold', 'Покупка: 9,90 $ (4 554,59 ₸)\nSHOP\nДоступно: 1 ₸')
+  const topUp = line('2026-12-02T20:21:00+05:00', 'Freedom', 'Пополнение с карты другого банка', '+55 000 ₸\nДоступно 100 000,00 ₸\nПополнено Deposit Card **0000')
+  const aws = line('2026-12-02T20:26:00+05:00', 'Freedom', 'Покупка Aws emea', '-125,74 $\nДоступно 42 222,46 ₸\nСписано с Deposit Card **0000')
+  const cost = (lines) => lib.reparseLines(lines.join('\n')).find((p) => p.merchant === 'Aws emea').kzt
+  assert.equal(cost([kaspi, topUp, aws]), 57777.54) // 100 000,00 - 42 222,46, $1 = 459,5 ₸ vs Kaspi's 460,06
+  // a top-up with no push in between spoils the difference: the week's rate instead
+  const spoiled = topUp.replace('100 000,00', '200 000,00')
+  assert.equal(cost([kaspi, spoiled, aws]), Math.round(125.74 * (4554.59 / 9.9) * 100) / 100)
+  assert.equal(cost([topUp, aws]), undefined) // no rate known: no tenge, as before
+})
