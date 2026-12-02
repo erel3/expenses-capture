@@ -264,10 +264,12 @@ function readEdits(text) {
 }
 
 // What an own-account answer is about: a card's end ("*0001") when a transfer's details name one,
-// else the details ("На карту другого банка FB SAPP P2P IN").
+// else the details without case or spaces: the bank wrote one recipient "Super App P2P" in 2025-05
+// and "SUPERAPPP2P" in 2025-04, one question.
+const squash = (s) => String(s || '').toUpperCase().replace(/\s+/g, '')
 function ownKey(details) {
   const d = String(details || '')
-  return (d.match(/\*\d{4}/) || [d])[0]
+  return (d.match(/\*\d{4}/) || [squash(d)])[0]
 }
 
 // A transfer that may be to the owner's own card: to a card or another bank, not to a person
@@ -283,8 +285,8 @@ function applyEdits(p, edits) {
   // carries the question (`ownQuestion`) and counts meanwhile.
   if (p.transfer) {
     p.ownKey = ownKey(p.merchant)
-    if ([...edits.own].some((own) => String(p.merchant || '').includes(own))) p.kind = 'own'
-    else if (ASK_OWN.test(p.merchant || '') && !edits.notOwn.has(p.ownKey)) p.ownQuestion = true
+    if ([...edits.own].some((own) => squash(p.merchant).includes(squash(own)))) p.kind = 'own'
+    else if (ASK_OWN.test(p.merchant || '') && ![...edits.notOwn].some((no) => squash(no) === squash(p.ownKey))) p.ownQuestion = true
   }
   const changed = []
   if (p.amount !== undefined) {
