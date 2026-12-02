@@ -87,7 +87,8 @@ const PARSERS = [
     // Списано с Deposit Card **0000". A debit starts the body with a minus. A refund is titled
     // "Возврат денег за заказ Arbuz.kz" with "+588 ₸"; cashback ("Кешбэк за покупку", "+1 658,6 ₸")
     // is a plus too, so a plus counts only under a "Возврат" title. The merchant is what follows
-    // "за [заказ]" in the title, empty when the title has no such part.
+    // "за [заказ]" in the title, or the rest of a "Покупка Aws emea" / "Перевод Тестов Т." title (seen
+    // 2026-12-02); a "Перевод" is a transfer, as in Kaspi statements.
     match: (n) => /freedom/i.test(n.app),
     parse(n) {
       const m = n.body.match(/^\s*([-−+])\s*([\d\s]+(?:,\d+)?)\s*(\S+)/)
@@ -95,8 +96,10 @@ const PARSERS = [
       const refund = m[1] === '+'
       if (refund && !/^\s*Возврат/.test(n.title)) return null
       // (?:^|\s), not \b: JS word boundaries are ASCII only and never match before "за".
-      const merchant = ((n.title.match(/(?:^|\s)за\s+(?:заказ\s+)?(.+)$/) || [])[1] || '').trim()
-      return { amount: (refund ? -1 : 1) * number(m[2]), currency: m[3], merchant }
+      const named = n.title.match(/(?:^|\s)за\s+(?:заказ\s+)?(.+)$/) || n.title.match(/^(?:Покупка|Перевод)\s+(.+)$/)
+      const merchant = ((named || [])[1] || '').trim()
+      const hit = { amount: (refund ? -1 : 1) * number(m[2]), currency: m[3], merchant }
+      return /^Перевод\s/.test(n.title) ? { ...hit, category: 'transfers', transfer: true } : hit
     },
   },
   {
@@ -172,7 +175,7 @@ function localIso(d) {
 function parse(n, now = new Date()) {
   const received = { ...n }
   for (const k of ['time', 'amount', 'kzt', 'currency', 'merchant', 'category', 'error', 'id', 'hidden', 'edited',
-    'kind', 'dateOnly', 'operation', 'transfer', 'settlement', 'aliases', 'merged', 'payback']) {
+    'kind', 'dateOnly', 'operation', 'transfer', 'settlement', 'aliases', 'merged', 'payback', 'ownKey', 'ownQuestion']) {
     delete received[k]
   }
   const note = {
@@ -230,7 +233,7 @@ function pushId(n) {
 //   {"time", "edit": "hide" | "unhide", "id"}
 // A payment's own category beats its merchant's, which beats the CATEGORIES table.
 function readEdits(text) {
-  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), own: new Set() }
+  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), own: new Set(), notOwn: new Set() }
   const lines = []
   for (const line of String(text || '').split('\n')) {
     if (!line.trim()) continue
@@ -249,21 +252,39 @@ function readEdits(text) {
     else if (e.edit === 'amount' && e.id && Number.isFinite(Number(e.value))) edits.amount.set(e.id, Number(e.value))
     else if ((e.edit === 'hide' || e.edit === 'unhide') && e.id) edits.hidden.set(e.id, e.edit === 'hide')
     // {"edit": "own", "value": "*0000"}: a transfer whose details hold this is to the owner's own
-    // card or account, so no spending ("not-own" takes it back).
-    else if (e.edit === 'own' && e.value) edits.own.add(String(e.value))
-    else if (e.edit === 'not-own' && e.value) edits.own.delete(String(e.value))
+    // card or account, so no spending. "not-own" takes it back, and is the answer "not mine" to the
+    // apps' question: either answer ends the question.
+    else if ((e.edit === 'own' || e.edit === 'not-own') && e.value) {
+      const mine = e.edit === 'own'
+      edits[mine ? 'own' : 'notOwn'].add(String(e.value))
+      edits[mine ? 'notOwn' : 'own'].delete(String(e.value))
+    }
   }
   return edits
 }
+
+// What an own-account answer is about: a card's end ("*0001") when a transfer's details name one,
+// else the details ("На карту другого банка FB SAPP P2P IN").
+function ownKey(details) {
+  const d = String(details || '')
+  return (d.match(/\*\d{4}/) || [d])[0]
+}
+
+// A transfer that may be to the owner's own card: to a card or another bank, not to a person
+// (owner, 2026-12-03: ask, and count it as spending until answered).
+const ASK_OWN = /^На (карту|Kaspi Gold)/
 
 function applyEdits(p, edits) {
   // A row merged from a push or a manual entry answers to their ids too: a correction made on the
   // push before the statement came keeps working.
   const ids = [p.id, ...(p.aliases || [])]
   const latest = (map) => ids.map((id) => map.get(id)).find((v) => v !== undefined)
-  // A transfer to an own card: listed, greyed, no spending.
-  if (p.transfer && [...edits.own].some((own) => String(p.merchant || '').includes(own))) {
-    p.kind = 'own'
+  // A transfer to an own card: listed, greyed, no spending. One to a card nobody answered for yet
+  // carries the question (`ownQuestion`) and counts meanwhile.
+  if (p.transfer) {
+    p.ownKey = ownKey(p.merchant)
+    if ([...edits.own].some((own) => String(p.merchant || '').includes(own))) p.kind = 'own'
+    else if (ASK_OWN.test(p.merchant || '') && !edits.notOwn.has(p.ownKey)) p.ownQuestion = true
   }
   const changed = []
   if (p.amount !== undefined) {
@@ -329,14 +350,15 @@ function reparseLines(text, editsText, report) {
     }
     lines.push(n)
   }
+  const rows = ownRows(lines, statements, report)
   const at = (n) => Date.parse(n.time) || 0
-  lines.sort((a, b) => at(a) - at(b))
+  rows.sort((a, b) => at(a) - at(b))
   const seen = new Map() // push without time -> when it was last seen, in ms
   // The same line twice (time included) is one push, wherever it sits: a file and its archive
   // copy, read side by side while the old layout is being moved.
   const ids = new Set()
   const out = []
-  for (const n of lines) {
+  for (const n of rows) {
     const id = pushId(n)
     if (ids.has(id)) continue
     ids.add(id)
@@ -356,6 +378,39 @@ function reparseLines(text, editsText, report) {
     out.push(p)
   }
   return [...mergeStatements(out, statements, report).map((p) => applyEdits(p, edits)), ...unreadable]
+}
+
+// Whether statement `s` lists `day` whole: from <= day < to, and `to` itself only when the
+// statement was issued later (the issue day is partial and never written).
+function covers(s, day) {
+  return s.from <= day && (day < s.to || Boolean(s.issued && day === s.to && s.issued > s.to))
+}
+
+// Every day takes its rows from ONE statement: the latest issued that covers it. Two statements
+// overlap (03.11–02.12 after 25.11.25–24.11.26), and the bank may have changed a row between them
+// (a held amount settled differently): matching rows by id alone would then count both versions.
+// The rows the later statement replaced and does not list the same are reported, never silent.
+function ownRows(lines, statements, report) {
+  if (!statements.length) return lines
+  const name = (s) => `${s.from}_${s.to}`
+  const owners = new Map()
+  const owner = (day) => {
+    if (!owners.has(day)) {
+      const newest = statements.filter((s) => covers(s, day))
+        .sort((a, b) => `${b.issued || b.to}|${b.to}`.localeCompare(`${a.issued || a.to}|${a.to}`))[0]
+      owners.set(day, newest && name(newest))
+    }
+    return owners.get(day)
+  }
+  const mine = (n) => n.app !== 'Kaspi statement' || !n.statement || !owner(n.date) || owner(n.date) === n.statement
+  const kept = lines.filter(mine)
+  const listed = new Set(kept.filter((n) => n.app === 'Kaspi statement').map((n) => `${n.date}|${n.seq}|${n.body}`))
+  for (const n of lines) {
+    if (!mine(n) && !listed.has(`${n.date}|${n.seq}|${n.body}`)) {
+      report?.push({ event: 'statement row replaced by a later statement', time: n.time, app: n.app, merchant: n.body.replace(/\n/g, ' '), kzt: undefined })
+    }
+  }
+  return kept
 }
 
 // "2026-11-23" moved by `d` days.
@@ -387,7 +442,7 @@ const sameMerchant = (a, b) => {
 function mergeStatements(list, statements, report) {
   if (!statements.length) return list
   const note = (event, p, row) => report?.push({ event, time: p.time, app: p.app, merchant: p.merchant, kzt: p.kzt, row: row?.merchant })
-  const covered = (day) => statements.some((s) => s.from <= day && (day < s.to || (s.issued && day === s.to && s.issued > s.to)))
+  const covered = (day) => statements.some((s) => covers(s, day))
   const rows = new Map() // day -> statement payment rows
   for (const p of list) {
     if (p.app === 'Kaspi statement' && p.amount !== undefined) {
@@ -406,32 +461,60 @@ function mergeStatements(list, statements, report) {
       row.dateOnly = false
     }
   }
+  const kaspiPush = (p) => p.app !== 'Kaspi statement' && /kaspi/i.test(p.app) && p.title === 'Kaspi Gold' && p.amount !== undefined
+  // Kaspi pushes find their rows first, all of them on their own day, then the rest on the day
+  // before or after with the same name (a push stamped 00:01 for a payment the bank dates the day
+  // before; at a statement's edge that neighbour may be the only covered day).
+  const near = (p) => [-1, 0, 1].some((d) => covered(shiftDay(dayOf(p), d)))
+  const pushes = list.filter((p) => kaspiPush(p) && near(p))
+  const matched = new Map() // push -> [row, how]
+  const take = (p, candidates, how, needName) => {
+    const free = candidates.filter((r) => !used.has(r) && r.kzt === p.kzt)
+    const row = free.find((r) => sameMerchant(r.merchant, p.merchant)) || (needName ? undefined : free[0])
+    if (!row) return
+    used.add(row)
+    matched.set(p, [row, how])
+  }
+  for (const p of pushes) take(p, rows.get(dayOf(p)) || [], 'push folded', false)
+  for (const p of pushes.filter((q) => !matched.has(q))) {
+    take(p, [-1, 1].flatMap((d) => rows.get(shiftDay(dayOf(p), d)) || []), 'push folded (next to its day)', true)
+  }
   const out = []
   for (const p of list) {
     const day = dayOf(p)
-    const kaspiPush = p.app !== 'Kaspi statement' && /kaspi/i.test(p.app) && p.title === 'Kaspi Gold' && p.amount !== undefined
-    const manual = p.app === 'Manual' && p.amount !== undefined
-    // A typed entry may belong to the day before or after (typed after midnight).
-    const inReach = kaspiPush ? covered(day) : [-1, 0, 1].some((d) => covered(shiftDay(day, d)))
-    if (!(kaspiPush || manual) || !inReach) {
+    if (matched.has(p)) {
+      const [row, how] = matched.get(p)
+      fold(row, p, { time: true })
+      note(how, p, row)
+      continue
+    }
+    if (kaspiPush(p) && covered(day)) {
+      // Statement wins: a push the bank did not list is no payment of that card. Only inside a
+      // statement, though: on its first or last day the payment may sit on the day outside it
+      // (posted after the issue), so the push stays until a statement covers that day too.
+      if (covered(shiftDay(day, -1)) && covered(shiftDay(day, 1))) {
+        note('push dropped (not in the statement)', p)
+        continue
+      }
+      note('push kept (no row; at the edge of a statement)', p)
       out.push(p)
       continue
     }
-    const free = (rows.get(day) || []).filter((r) => !used.has(r) && r.kzt === p.kzt)
-    if (kaspiPush) {
-      const row = free.find((r) => sameMerchant(r.merchant, p.merchant)) || free[0]
-      if (row) fold(row, p, { time: true })
-      note(row ? 'push folded' : 'push dropped (not in the statement)', p, row)
-      continue // statement wins: a push the bank did not list is no payment of that card
+    const manual = p.app === 'Manual' && p.amount !== undefined
+    // A typed entry may belong to the day before or after (typed after midnight).
+    if (!manual || ![-1, 0, 1].some((d) => covered(shiftDay(day, d)))) {
+      out.push(p)
+      continue
     }
     // A typed entry folds only into what it can be: a statement transfer of that day with the same
     // tenge, or a statement purchase with the same tenge and the same name (typed "Langame", the
     // bank's "LANGAME") on that day or one either side (typed after midnight). Never a cash entry,
     // never a different name: a cash coffee of 1 500 ₸ and a card's 1 500 ₸ are two payments.
-    const near = [-1, 0, 1].flatMap((d) => rows.get(shiftDay(day, d)) || [])
-      .filter((r) => !used.has(r) && r.kzt === p.kzt && covered(dayOf(r)))
+    const free = (rows.get(day) || []).filter((r) => !used.has(r) && r.kzt === p.kzt)
+    const around = [-1, 0, 1].flatMap((d) => rows.get(shiftDay(day, d)) || [])
+      .filter((r) => !used.has(r) && r.kzt === p.kzt)
     const row = p.category === 'cash' ? undefined
-      : (free.find((r) => r.transfer) || near.find((r) => !r.transfer && sameMerchant(r.merchant, p.merchant || p.title)))
+      : (free.find((r) => r.transfer) || around.find((r) => !r.transfer && sameMerchant(r.merchant, p.merchant || p.title)))
     if (!row) {
       out.push(p)
       continue
@@ -441,6 +524,42 @@ function mergeStatements(list, statements, report) {
     if (p.category && (!row.category || row.category === 'transfers')) row.category = p.category
   }
   return out
+}
+
+// The statement's own summary ("Покупки - 1 181 493,61 ₸", one line per kind of operation) against
+// the rows read: every kind must add up to the tiyn, the issue day included, or the import is
+// refused (a page read wrong, a row split in two, a new operation nobody parses). Owner,
+// 2026-12-03: a statement replaces the pushes, so it must be 100% right.
+const SUMMARY = {
+  'Поступление со своего счета': 'Поступления со своих счетов',
+  'Перевод на свой счет': 'Переводы на свои счета',
+  'Пополнение': 'Пополнения',
+  'Покупка': 'Покупки',
+  'Перевод': 'Переводы',
+  'Разное': 'Разное',
+  'Снятие': 'Снятия',
+}
+function checkSummary(full, rows) {
+  const cents = (s) => Math.round(Math.abs(number(s)) * 100)
+  const said = new Map()
+  for (const m of full.matchAll(/^(Поступления со своих счетов|Переводы на свои счета|Зачисления кредитов|Пополнения|Покупки|Переводы|Разное|Снятия) [-+] ([\d\s]+,\d\d) ₸/gm)) {
+    if (!said.has(m[1])) said.set(m[1], cents(m[2]))
+  }
+  if (!said.has('Покупки')) throw new Error('no summary of operations found')
+  const sums = new Map()
+  for (const r of rows) {
+    const m = r.join('\n').match(/^\d\d\.\d\d\.\d\d ([-+]) ([\d\s]+,\d\d) ₸\s*(?:\([-+] [\d\s]+,\d\d [A-Z]{3}\)\s*)?([\s\S]*)$/)
+    const op = m && STATEMENT_OPS.find((o) => m[3].startsWith(o))
+    if (!op) throw new Error(`a row nobody reads: ${r[0]}`)
+    const label = SUMMARY[op]
+    sums.set(label, (sums.get(label) || 0) + (m[1] === '-' ? -1 : 1) * Math.round(number(m[2]) * 100))
+  }
+  for (const label of new Set([...said.keys(), ...sums.keys()])) {
+    const read = Math.abs(sums.get(label) || 0)
+    if (read !== (said.get(label) ?? 0)) {
+      throw new Error(`${label}: the rows add up to ${(read / 100).toFixed(2)} ₸, the statement says ${((said.get(label) ?? 0) / 100).toFixed(2)} ₸`)
+    }
+  }
 }
 
 // Kaspi Gold statement text (PDFKit, every page joined) -> the lines its file holds: a header
@@ -472,6 +591,7 @@ function parseStatement(text) {
     if (/^\d\d\.\d\d\.\d\d [-+] /.test(line)) rows.push([line])
     else if (rows.length) rows[rows.length - 1].push(line)
   }
+  checkSummary(full, rows)
   const name = `${from}_${to}`
   const byDay = new Map()
   for (const r of rows) {

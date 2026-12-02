@@ -3,7 +3,23 @@ import assert from 'node:assert/strict'
 import lib from './parse.js'
 
 // A Kaspi Gold statement as PDFKit gives its text (typed by hand: no real names, card *0000).
+// Its summary block adds the rows up per kind of operation, as the bank prints it.
+const LABELS = [['Поступление со своего счета', 'Поступления со своих счетов'], ['Перевод на свой счет', 'Переводы на свои счета'],
+  ['Пополнение', 'Пополнения'], ['Покупка', 'Покупки'], ['Перевод', 'Переводы'], ['Разное', 'Разное'], ['Снятие', 'Снятия']]
+const summary = (rows) => {
+  const cents = new Map()
+  for (const r of rows.join('\n').split(/\n(?=\d\d\.\d\d\.\d\d )/)) {
+    const m = r.match(/^\S+ ([-+]) ([\d ]+,\d\d) ₸(?: \(.*?\))?\s*([\s\S]*)$/)
+    const [, label] = LABELS.find(([op]) => m[3].startsWith(op))
+    cents.set(label, (cents.get(label) || 0) + (m[1] === '-' ? -1 : 1) * Math.round(Number(m[2].replace(/ /g, '').replace(',', '.')) * 100))
+  }
+  return LABELS.map(([, label]) => {
+    const c = cents.get(label) || 0
+    return `${label} ${c < 0 ? '-' : '+'} ${(Math.abs(c) / 100).toFixed(2).replace('.', ',')} ₸`
+  }).join('\n')
+}
 const statement = (from, to, rows) => `Приложение к Справке №1 от 25 ноября 2026
+${summary(rows)}
 ВЫПИСКА
 по Kaspi Gold за период с ${from} по ${to}
 Дата Сумма Операция Детали
@@ -94,7 +110,7 @@ test('pushes of a covered day fold into their statement rows; the rest stay', ()
     file,
     push('2026-11-24T12:39:00+05:00', 'Покупка: 12 722 ₸\nRYADOM\nДоступно: 1 ₸'),
     push('2026-11-23T17:12:00+05:00', 'Покупка: 28,74 € (14 607,97 ₸)\nLinkedIn P0000000000\nДоступно: 1 ₸'),
-    push('2026-11-24T20:00:00+05:00', 'Покупка: 999 ₸\nNOT IN THE STATEMENT\nДоступно: 1 ₸'), // statement wins: dropped
+    push('2026-11-23T20:00:00+05:00', 'Покупка: 999 ₸\nNOT IN THE STATEMENT\nДоступно: 1 ₸'), // statement wins: dropped
     push('2026-11-25T10:43:00+05:00', 'Покупка: 1 900 ₸\nYANDEX.GO\nДоступно: 1 ₸'), // today: not covered, kept
     manual,
   ].join('\n')
@@ -143,9 +159,65 @@ test('a typed entry folds into the same-name statement purchase of the day befor
 })
 
 test('the merge report names every push a statement did not list', () => {
-  const push = JSON.stringify({ time: '2026-11-24T20:00:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
+  const push = JSON.stringify({ time: '2026-11-23T20:00:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
     body: 'Покупка: 999 ₸\nNOT IN THE STATEMENT\nДоступно: 1 ₸' })
   const report = []
   lib.reparseLines([file, push].join('\n'), '', report)
   assert.deepEqual(report.filter((r) => r.event.startsWith('push dropped')).map((r) => r.merchant), ['NOT IN THE STATEMENT'])
+})
+
+const kaspiPush = (time, body) => JSON.stringify({ time, app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '', body })
+
+test('a push with no row on a statement\'s last day stays: the bank may list it on the issue day', () => {
+  const out = lib.reparseLines([file, kaspiPush('2026-11-24T23:58:00+05:00', 'Покупка: 999 ₸\nLATE SHOP\nДоступно: 1 ₸')].join('\n'))
+  assert.equal(byMerchant(out, 'LATE SHOP').length, 1)
+})
+
+test('a push stamped after midnight folds into the same-name row of the day before', () => {
+  const report = []
+  const out = lib.reparseLines([file, kaspiPush('2026-11-25T00:01:00+05:00', 'Покупка: 12 722 ₸\nRYADOM\nДоступно: 1 ₸')].join('\n'), '', report)
+  const ryadom = byMerchant(out, 'RYADOM')
+  assert.equal(ryadom.length, 1)
+  assert.equal(ryadom[0].app, 'Kaspi statement')
+  assert.equal(report[0].event, 'push folded (next to its day)')
+})
+
+test('overlapping statements that differ: each day comes from the later one, the change reported', () => {
+  // the older one (issued 25.11) held 1 400 ₸ at ИП ТЕСТ, the newer (issued 28.11) lists it settled at 1 450
+  const newer = lines(statement('24.11.26', '25.11.26', ['24.11.26 - 1 450,00 ₸ Покупка ИП ТЕСТ', '24.11.26 - 1 400,00 ₸ Покупка ИП ТЕСТ', '24.11.26 - 12 722,00 ₸ Покупка RYADOM'])
+    .replace('от 25 ноября 2026', 'от 28 ноября 2026'))
+  const report = []
+  const out = lib.reparseLines([file, newer].join('\n'), '', report)
+  assert.deepEqual(byMerchant(out, 'ИП ТЕСТ').map((p) => p.kzt).sort(), [1400, 1450])
+  assert.equal(byMerchant(out, 'RYADOM').length, 1)
+  assert.equal(report.filter((r) => r.event.startsWith('statement row replaced')).length, 1)
+  assert.equal(byMerchant(out, 'LinkedIn P0000000000').length, 1) // the 23rd: only the older one covers it
+})
+
+test('a transfer to a card asks whether it is the owner\'s; either answer ends the question', () => {
+  const card = lines(statement('20.11.26', '27.11.26', ['23.11.26 - 9 000,00 ₸ Перевод На карту Halyk Bank*0001', '23.11.26 - 5 305,00 ₸ Перевод Тест Т.'])
+    .replace('от 25 ноября 2026', 'от 28 ноября 2026'))
+  const halyk = (edits) => lib.reparseLines(card, edits).find((p) => p.kzt === 9000)
+  assert.equal(halyk('').ownQuestion, true)
+  assert.equal(halyk('').ownKey, '*0001')
+  assert.equal(halyk('').kind, undefined) // counted until answered
+  assert.equal(lib.reparseLines(card).find((p) => p.kzt === 5305).ownQuestion, undefined) // a person: never asked
+  const answer = (edit) => JSON.stringify({ time: '2026-11-28T10:00:00+05:00', edit, value: '*0001' })
+  assert.deepEqual([halyk(answer('own')).kind, halyk(answer('own')).ownQuestion], ['own', undefined])
+  assert.deepEqual([halyk(answer('not-own')).kind, halyk(answer('not-own')).ownQuestion], [undefined, undefined])
+})
+
+test('Freedom purchases and transfers titled "Покупка X" / "Перевод X" keep the name', () => {
+  const freedom = (title, body) => lib.parse({ time: '2026-12-02T20:26:00+05:00', app: 'Freedom', title, subtitle: '', body })
+  const aws = freedom('Покупка Aws emea', '-125,74 $\nДоступно: 1 ₸\nСписано с Deposit Card **0000')
+  assert.deepEqual([aws.merchant, aws.amount, aws.currency, aws.kzt], ['Aws emea', 125.74, '$', undefined])
+  const sent = freedom('Перевод Тест Т.', '-200 000 ₸\nДоступно: 1 ₸\nСписано с Deposit Card **0000')
+  assert.deepEqual([sent.merchant, sent.kzt, sent.category, sent.transfer], ['Тест Т.', 200000, 'transfers', true])
+  assert.equal(freedom('Перевод Тест Т.', '200 000 ₸\nПеревод поступил!').amount, undefined) // the receipt, no sign
+})
+
+test('a statement whose rows do not add up to its own summary is refused', () => {
+  const text = statement('25.11.25', '25.11.26', rows).replace(/^Покупки - ([\d ]+),(\d\d) ₸/m, 'Покупки - 1,00 ₸')
+  assert.throws(() => lib.parseStatement(text), /Покупки: the rows add up to/)
+  assert.throws(() => lib.parseStatement(statement('25.11.25', '25.11.26', rows).replace(/^Покупки.*\n/m, '').replace(/^\S+ [-+] .*₸\n/gm, '')), /no summary/)
 })
