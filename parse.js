@@ -263,18 +263,16 @@ function readEdits(text) {
   return edits
 }
 
-// What an own-account answer is about: a card's end ("*0001") when a transfer's details name one,
-// else the details without case or spaces: the bank wrote one recipient "Super App P2P" in 2025-05
-// and "SUPERAPPP2P" in 2025-04, one question.
-const squash = (s) => String(s || '').toUpperCase().replace(/\s+/g, '')
+// What an own-account answer is about: the card's end a transfer names ("На карту Halyk
+// Bank*0001" -> "*0001"). Only a card can be told apart: "На карту другого банка Super App P2P" or
+// "На Kaspi Gold" may be anyone's, so they stay spending and are never asked (owner, 2026-12-03).
 function ownKey(details) {
-  const d = String(details || '')
-  return (d.match(/\*\d{4}/) || [squash(d)])[0]
+  return (String(details || '').match(/\*\d{4}/) || [])[0]
 }
 
-// A transfer that may be to the owner's own card: to a card or another bank, not to a person
-// (owner, 2026-12-03: ask, and count it as spending until answered).
-const ASK_OWN = /^На (карту|Kaspi Gold)/
+// A transfer that may be to the owner's own card: to a card, not to a person (owner, 2026-12-03:
+// ask, and count it as spending until answered).
+const ASK_OWN = /^На карту /
 
 function applyEdits(p, edits) {
   // A row merged from a push or a manual entry answers to their ids too: a correction made on the
@@ -283,10 +281,11 @@ function applyEdits(p, edits) {
   const latest = (map) => ids.map((id) => map.get(id)).find((v) => v !== undefined)
   // A transfer to an own card: listed, greyed, no spending. One to a card nobody answered for yet
   // carries the question (`ownQuestion`) and counts meanwhile.
-  if (p.transfer) {
-    p.ownKey = ownKey(p.merchant)
-    if ([...edits.own].some((own) => squash(p.merchant).includes(squash(own)))) p.kind = 'own'
-    else if (ASK_OWN.test(p.merchant || '') && ![...edits.notOwn].some((no) => squash(no) === squash(p.ownKey))) p.ownQuestion = true
+  const key = p.transfer && ownKey(p.merchant)
+  if (key) {
+    p.ownKey = key
+    if (edits.own.has(key)) p.kind = 'own'
+    else if (ASK_OWN.test(p.merchant || '') && !edits.notOwn.has(key)) p.ownQuestion = true
   }
   const changed = []
   if (p.amount !== undefined) {

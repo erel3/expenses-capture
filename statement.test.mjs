@@ -222,11 +222,9 @@ test('a statement whose rows do not add up to its own summary is refused', () =>
   assert.throws(() => lib.parseStatement(statement('25.11.25', '25.11.26', rows).replace(/^Покупки.*\n/m, '').replace(/^\S+ [-+] .*₸\n/gm, '')), /no summary/)
 })
 
-test('one recipient spelled two ways is one question', () => {
-  const two = lines(statement('20.11.26', '27.11.26', ['23.11.26 - 1 000,00 ₸ Перевод На карту другого банка Super App P2P', '22.11.26 - 2 000,00 ₸ Перевод На карту другого банка SUPERAPPP2P'])
+test('a transfer naming no card is spending, never asked', () => {
+  const two = lines(statement('20.11.26', '27.11.26', ['23.11.26 - 1 000,00 ₸ Перевод На карту другого банка Super App P2P', '22.11.26 - 2 000,00 ₸ Перевод На Kaspi Gold'])
     .replace('от 25 ноября 2026', 'от 28 ноября 2026'))
-  const keys = new Set(lib.reparseLines(two).filter((p) => p.ownQuestion).map((p) => p.ownKey))
-  assert.equal(keys.size, 1)
-  const mine = JSON.stringify({ time: '2026-11-28T10:00:00+05:00', edit: 'own', value: [...keys][0] })
-  assert.deepEqual(lib.reparseLines(two, mine).filter((p) => p.transfer).map((p) => p.kind), ['own', 'own'])
+  const transfers = lib.reparseLines(two).filter((p) => p.transfer)
+  assert.deepEqual(transfers.map((p) => [p.ownQuestion, p.ownKey, p.kind]), [[undefined, undefined, undefined], [undefined, undefined, undefined]])
 })
