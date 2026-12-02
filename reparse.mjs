@@ -33,8 +33,8 @@ for (const n of lib.reparseLines(read(data), read(edits), report)) process.stdou
 // What the statements replaced, on stderr (stdout is the data): how many pushes and typed entries
 // folded into statement rows, and every push a statement did not list, by name, so a wrong drop
 // shows instead of disappearing.
-const count = (event) => report.filter((r) => r.event === event).length
+const count = (event) => report.filter((r) => r.event.startsWith(event)).length
 process.stderr.write(`statements: ${count('push folded')} pushes and ${count('manual folded')} typed entries merged into their rows\n`)
-for (const r of report.filter((r) => r.event !== 'push folded')) {
+for (const r of report.filter((r) => r.event !== 'push folded')) { // the rest: next-day folds, drops, edges, replaced rows
   process.stderr.write(`  ${r.event}: ${r.time.slice(0, 16)} ${r.app} ${r.merchant} ${r.kzt}${r.row ? ' -> ' + r.row : ''}\n`)
 }
