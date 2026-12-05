@@ -207,3 +207,36 @@ test('Freedom: a move between own accounts is listed greyed, never counted', () 
     body: '+20 485,35 ₸\nДоступно 1 000,00 ₸\nПополнено Deposit Card **0000' })
   assert.deepEqual([r.kind, r.kzt, r.operation], ['own', 20485.35, 'Поступление со своего счета'])
 })
+
+test('subscriptions: monthly steady charges, a price change, usage priced, stopped, and the owner\'s word', () => {
+  const month = (i, day = 10) => `2026-${String(i).padStart(2, "0")}-${String(day).padStart(2, "0")}T12:00:00+05:00`
+  const buy = (time, kzt, merchant) => JSON.stringify({ time, app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
+    body: `Покупка: ${kzt} ₸\n${merchant}\nДоступно: 1 ₸` })
+  const lines = [
+    ...[5, 6, 7, 8, 9, 10].map((i) => buy(month(i), 1999, 'MUSIC PLUS')),
+    ...[11].map((i) => buy(month(i), 2499, 'MUSIC PLUS')), // the price went up
+    ...[6, 7, 8, 9, 10, 11].map((i, n) => buy(month(i, 2), [1200, 4100, 900, 3000, 5200, 2100][n], 'CLOUD')), // priced by use, always on time
+    ...[3, 4, 5, 6].map((i) => buy(month(i, 15), 2500, 'OLD STREAM')), // stopped in June
+    buy(month(9, 1), 3000, 'CAFE'), buy(month(9, 20), 2800, 'CAFE'), buy(month(11, 3), 3100, 'CAFE'), // irregular
+    ...[8, 9, 10, 11].map((i) => buy(month(i, 4), 500 + i, 'BAKERY')), // regular, but the owner said no
+    buy(month(11, 4), 777, 'SPORT CLUB'), // once, the owner said yes
+  ].join('\n')
+  const edits = [
+    JSON.stringify({ time: '2026-11-20T10:00:00+05:00', edit: 'subscription', merchant: 'BAKERY', value: 'no' }),
+    JSON.stringify({ time: '2026-11-20T10:00:00+05:00', edit: 'subscription', merchant: 'SPORT CLUB', value: 'yes' }),
+  ].join('\n')
+  const subs = lib.subscriptions(lib.reparseLines(lines, edits), edits, new Date('2026-11-20T12:00:00+05:00'))
+  const by = (key) => subs.find((s) => s.key === key)
+  assert.deepEqual(subs.map((s) => s.key), ['CLOUD', 'SPORT CLUB', 'MUSIC PLUS', 'OLD STREAM'])
+  assert.deepEqual([by('MUSIC PLUS').kzt, by('MUSIC PLUS').previous, by('MUSIC PLUS').next, by('MUSIC PLUS').varies], [2499, 1999, '2026-12-10', undefined])
+  assert.equal(by('CLOUD').varies, true)
+  assert.equal(by('OLD STREAM').stopped, true)
+  assert.equal(by('SPORT CLUB').confirmed, true)
+})
+
+test('a recurring key drops invoice numbers and quotes', () => {
+  const key = (merchant) => lib.reparseLines(JSON.stringify({ time: '2026-11-23T17:12:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
+    body: `Покупка: 1 000 ₸\n${merchant}\nДоступно: 1 ₸` }))[0].recurring
+  assert.equal(key('LinkedIn P0000000000'), 'LINKEDIN')
+  assert.equal(key('TOO "MBE  KZ"'), 'TOO MBE KZ')
+})

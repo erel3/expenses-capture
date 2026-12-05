@@ -200,7 +200,7 @@ function localIso(d) {
 function parse(n, now = new Date()) {
   const received = { ...n }
   for (const k of ['time', 'amount', 'kzt', 'currency', 'merchant', 'category', 'error', 'id', 'hidden', 'edited',
-    'kind', 'dateOnly', 'operation', 'transfer', 'settlement', 'aliases', 'merged', 'payback', 'ownKey', 'ownQuestion']) {
+    'kind', 'dateOnly', 'operation', 'transfer', 'settlement', 'aliases', 'merged', 'payback', 'ownKey', 'ownQuestion', 'recurring']) {
     delete received[k]
   }
   const note = {
@@ -258,7 +258,7 @@ function pushId(n) {
 //   {"time", "edit": "hide" | "unhide", "id"}
 // A payment's own category beats its merchant's, which beats the CATEGORIES table.
 function readEdits(text) {
-  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), own: new Set(), notOwn: new Set() }
+  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
   const lines = []
   for (const line of String(text || '').split('\n')) {
     if (!line.trim()) continue
@@ -279,6 +279,9 @@ function readEdits(text) {
     // {"edit": "own", "value": "*0000"}: a transfer whose details hold this is to the owner's own
     // card or account, so no spending. "not-own" takes it back, and is the answer "not mine" to the
     // apps' question: either answer ends the question.
+    // {"edit": "subscription", "merchant": "YANDEX.PLUS", "value": "yes" | "no"}: the owner's word
+    // on whether a merchant's charges are a subscription, over what subscriptions() would guess.
+    else if (e.edit === 'subscription' && e.merchant) edits.subscription.set(String(e.merchant), e.value === 'yes')
     else if ((e.edit === 'own' || e.edit === 'not-own') && e.value) {
       const mine = e.edit === 'own'
       edits[mine ? 'own' : 'notOwn'].add(String(e.value))
@@ -313,6 +316,8 @@ function applyEdits(p, edits) {
     else if (ASK_OWN.test(p.merchant || '') && !edits.notOwn.has(key)) p.ownQuestion = true
   }
   const changed = []
+  // What subscriptions() groups a payment's charges by, and what a "subscription" edit names.
+  if (p.amount !== undefined && !p.kind && !p.transfer) p.recurring = recurringKey(p.merchant)
   if (p.amount !== undefined) {
     const own = latest(edits.category)
     const merchant = edits.merchant.get(String(p.merchant || '').toUpperCase())
@@ -330,6 +335,89 @@ function applyEdits(p, edits) {
   if (latest(edits.hidden)) p.hidden = true
   if (changed.length) p.edited = changed
   return p
+}
+
+// A merchant as its charges recur: upper case, no quotes, no invoice number ("LinkedIn P0000000000"
+// and "STEAMGAMES.COM 4259522985" print a new one each time), one space.
+function recurringKey(merchant) {
+  return String(merchant || '').toUpperCase().replace(/["«»]/g, '')
+    .replace(/[\s*]*[A-Z]?\d{5,}.*$/, '').replace(/\s+/g, ' ').trim()
+}
+
+// Subscriptions (owner, 2026-12-06): merchants charged on a regular interval (monthly, every two
+// months, yearly), from the payments reparseLines gave (corrections applied). Charges under a
+// tenth of the merchant's usual one are left out (a 69 ₸ fee beside 10 000 ₸ internet), and
+// charges under 10 days apart are one bill (a retry, a split: the larger kept). A merchant counts
+// when its last bills (up to 7) are at least 3, two thirds of their gaps within 20% of the usual
+// gap (25 days or more), and the price steady: the bills at the latest price (within 3%) are 3 or
+// more, or the ones before them were within 10% of each other (`previous`: the price changed).
+// Neither steady nor wild but always on time over 4 bills: priced by use (AWS), `varies`. Foreign
+// charges are compared in their own currency, so the exchange rate is no price change. The owner's
+// "subscription" edits win both ways. Each: the latest price, the next charge expected (the last
+// + the usual gap), `stopped` when that is over a week past; stopped over a year ago: left out.
+const DAY = 86400000
+function subscriptions(list, editsText, now = new Date()) {
+  const edits = readEdits(editsText)
+  const groups = new Map()
+  for (const p of list) {
+    if (!p.recurring || p.hidden || p.settlement || p.category === 'cash' || !(p.kzt > 0)) continue
+    if (!groups.has(p.recurring)) groups.set(p.recurring, [])
+    groups.get(p.recurring).push(p)
+  }
+  const at = (p) => Date.parse(p.time) || 0
+  const price = (p) => (p.currency && p.currency !== '₸' ? p.amount : p.kzt)
+  const close = (a, b, share) => Math.abs(a - b) <= share * Math.max(Math.abs(a), Math.abs(b))
+  const median = (xs) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+  const today = localIso(now).slice(0, 10)
+  const out = []
+  for (const [key, charges] of groups) {
+    const said = edits.subscription.get(key)
+    if (said === false) continue
+    const usual = median(charges.map((c) => c.kzt))
+    const bills = []
+    for (const c of charges.filter((c) => c.kzt >= usual / 10).sort((a, b) => at(a) - at(b))) {
+      const prev = bills[bills.length - 1]
+      if (prev && at(c) - at(prev) < 10 * DAY) {
+        if (c.kzt >= prev.kzt) bills[bills.length - 1] = c
+      } else bills.push(c)
+    }
+    if (!bills.length) continue
+    const recent = bills.slice(-7)
+    const gaps = recent.slice(1).map((c, i) => (at(c) - at(recent[i])) / DAY)
+    const gap = gaps.length ? median(gaps) : 30
+    const onTime = gaps.filter((g) => close(g, gap, 0.2))
+    const regular = recent.length >= 3 && gap >= 25 && onTime.length >= Math.ceil((gaps.length * 2) / 3)
+    const last = recent[recent.length - 1]
+    let run = 0
+    while (run < recent.length && close(price(recent[recent.length - 1 - run]), price(last), 0.03)) run++
+    const before = recent.slice(0, recent.length - run).slice(-3).map(price)
+    const steady = run >= 3 || (before.length >= 2 && before.every((v) => close(v, median(before), 0.1)))
+    const usage = recent.length >= 4 && onTime.length === gaps.length
+    if (!said && !(regular && (steady || usage))) continue
+    // A monthly, quarterly or yearly bill comes on the same day of the month (10.11 -> 10.12).
+    const months = [1, 2, 3, 6, 12].find((m) => close(gap, m * 30.44, 0.15))
+    const next = months ? shiftMonth(dayOf(last), months) : shiftDay(dayOf(last), Math.round(gap))
+    if (shiftDay(dayOf(last), 365) < today) continue
+    const previous = run < recent.length && run <= 3 && steady ? recent[recent.length - 1 - run] : undefined
+    out.push({
+      key,
+      merchant: last.merchant,
+      category: last.category,
+      kzt: last.kzt,
+      amount: last.amount,
+      currency: last.currency,
+      ...(previous ? { previous: previous.kzt } : {}),
+      ...(!steady && recent.length >= 3 ? { varies: true } : {}),
+      bills: bills.length,
+      last: last.time,
+      next,
+      interval: Math.round(gap),
+      ...(shiftDay(next, 7) < today ? { stopped: true } : {}),
+      ...(said ? { confirmed: true } : {}),
+    })
+  }
+  // Coming next first, the stopped ones last.
+  return out.sort((a, b) => Number(Boolean(a.stopped)) - Number(Boolean(b.stopped)) || a.next.localeCompare(b.next))
 }
 
 // Every category in use: the table's, the ones corrections gave (a new category exists only by
@@ -477,6 +565,15 @@ function shiftDay(day, d) {
   const t = new Date(`${day}T12:00:00Z`)
   t.setUTCDate(t.getUTCDate() + d)
   return t.toISOString().slice(0, 10)
+}
+
+// "2026-01-31" moved by `m` months, the day kept or the month's last ("2026-02-28").
+function shiftMonth(day, m) {
+  const [y, mo, d] = day.split('-').map(Number)
+  const first = new Date(Date.UTC(y, mo - 1 + m, 1))
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate()
+  first.setUTCDate(Math.min(d, last))
+  return first.toISOString().slice(0, 10)
 }
 
 // The local day of a line ("2026-11-23"): what statements and pushes are matched by.
@@ -670,4 +767,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, parseStatement, categories, pushId, PARSERS, CATEGORIES }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, parseStatement, categories, subscriptions, pushId, PARSERS, CATEGORIES }
