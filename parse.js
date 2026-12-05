@@ -12,35 +12,14 @@ const PERSON = /^[\p{L}-]+(?: [\p{L}-]+)* \p{L}\.$/u
 // The operations a Kaspi Gold statement lists, longest first (one is a prefix of another).
 const STATEMENT_OPS = ['Поступление со своего счета', 'Перевод на свой счет', 'Пополнение', 'Покупка', 'Перевод', 'Разное', 'Снятие']
 
-// Merchant (as the bank prints it, upper case) -> category. A key matches the merchant itself or
-// its start, so 'YANDEX' would also catch 'YANDEX.GO'. Unknown merchants get an empty category.
-const CATEGORIES = {
-  'YANDEX.GO': 'transport',
-  'YANDEX.EDA': 'food',
-  'YANDEX.LAVKA': 'food',
-  MAGNUM: 'food',
-  SMALL: 'food',
-  GLOVO: 'food',
-  WOLT: 'food',
-  ARBUZ: 'food',
-  RYADOM: 'food',
-  'ABR ': 'food', // ABR restaurants: "ABR LuckeeYu ..."
-  'JETPAY*DRINKIT': 'food',
-  'APPLE.COM/BILL': 'subscriptions',
-  ANTHROPIC: 'subscriptions',
-  FACEIT: 'subscriptions',
-  LINKEDIN: 'subscriptions', // "LinkedIn P0000000000": a new invoice number every charge
-}
+// No merchant is named in code: categories come from the apps' corrections ("every WOLT payment:
+// food", parse.js readEdits), so the parser holds bank formats only and can be shared (owner,
+// 2026-12-06). New users start with these and add their own by giving a payment one.
+const STARTER_CATEGORIES = ['food', 'transport', 'subscriptions']
 
 // "3 080" or "100 000,00" (spaces may be NBSP / narrow NBSP) -> 3080, 100000
 function number(s) {
   return Number(s.replace(/\s/g, '').replace(',', '.'))
-}
-
-function category(merchant) {
-  const m = merchant.toUpperCase()
-  const key = Object.keys(CATEGORIES).find((k) => m === k || m.startsWith(k))
-  return key ? CATEGORIES[key] : ''
 }
 
 // Each parser returns {amount, currency, merchant} for a purchase or a refund, or null for any
@@ -131,7 +110,7 @@ const PARSERS = [
     // A payment typed in by hand with the "Log Expense" shortcut (cash, transfers, anything that
     // sends no push): title = what it was, subtitle = the category picked, body = the amount in
     // tenge as Shortcuts wrote the number ("1500", "1 500,5", "-1500" for a correction). The
-    // picked category wins over the merchant table; "other" means none.
+    // picked category wins over the merchant's correction; "other" means none.
     match: (n) => n.app === 'Manual',
     parse(n) {
       const amount = number(n.body.replace(/[−–]/g, '-'))
@@ -223,8 +202,8 @@ function parse(n, now = new Date()) {
       ...note,
       ...hit,
       ...(kzt === undefined ? {} : { kzt }),
-      // A parser's own category (a manual entry's pick) wins over the merchant table.
-      category: hit.category || category(hit.merchant),
+      // A parser's own category (a manual entry's pick, a statement's transfer); corrections add the rest.
+      category: hit.category || '',
     }
   } catch (e) {
     return { ...note, error: String(e) }
@@ -256,7 +235,9 @@ function pushId(n) {
 //   {"time", "edit": "category", "id" | "merchant", "value"}   this payment / every payment of a merchant
 //   {"time", "edit": "amount", "id", "value"}                  its tenge
 //   {"time", "edit": "hide" | "unhide", "id"}
-// A payment's own category beats its merchant's, which beats the CATEGORIES table.
+// A payment's own category beats its merchant's. A merchant correction covers every merchant that
+// starts with it, up to a word's end ("GLOVO" covers "GLOVO GLOVO ALSQ11URK", an order code each
+// time; "SMALL" not "SMALLWORLD"); the longest that fits wins, so "WOLT.COM" beats "WOLT".
 function readEdits(text) {
   const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
   const lines = []
@@ -320,7 +301,13 @@ function applyEdits(p, edits) {
   if (p.amount !== undefined && !p.kind && !p.transfer) p.recurring = recurringKey(p.merchant)
   if (p.amount !== undefined) {
     const own = latest(edits.category)
-    const merchant = edits.merchant.get(String(p.merchant || '').toUpperCase())
+    // The name as printed or as it recurs ("MBE KZ" for 'TOO "MBE KZ"'): what the apps write.
+    const names = [String(p.merchant || '').toUpperCase(), p.recurring || recurringKey(p.merchant)].filter(Boolean)
+    // Whole words only: "WOLT" covers "WOLT.COM", "SMALL" never "SMALLWORLD SHOP".
+    const word = /[\p{L}\p{N}]/u
+    const fits = [...edits.merchant.keys()].filter((k) => names.some((name) => name.startsWith(k)
+      && !(word.test(k[k.length - 1] || '') && word.test(name[k.length] || ''))))
+    const merchant = fits.length ? edits.merchant.get(fits.sort((a, b) => b.length - a.length)[0]) : undefined
     const picked = own ?? merchant
     if (picked !== undefined && picked !== p.category) {
       p.category = picked === 'other' ? '' : picked
@@ -424,15 +411,14 @@ function subscriptions(list, editsText, now = new Date()) {
   return out.sort((a, b) => Number(Boolean(a.stopped)) - Number(Boolean(b.stopped)) || a.next.localeCompare(b.next))
 }
 
-// Every category in use: the table's, the ones corrections gave (a new category exists only by
+// Every category in use: the starters, the ones corrections gave (a new category exists only by
 // being given to a payment), and "other". The "Log Expense" menu and the apps' pickers.
 function categories(editsText) {
   const edits = readEdits(editsText)
-  const table = [...new Set(Object.values(CATEGORIES))]
   const added = [...new Set([...edits.category.values(), ...edits.merchant.values()])]
-    .filter((c) => c && c !== 'other' && !table.includes(c))
+    .filter((c) => c && c !== 'other' && !STARTER_CATEGORIES.includes(c))
     .sort()
-  return [...table, ...added, 'other']
+  return [...STARTER_CATEGORIES, ...added, 'other']
 }
 
 // Every data file's text joined (JSON Lines) -> parsed pushes, oldest first: probes and repeated
@@ -771,4 +757,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, parseStatement, categories, subscriptions, pushId, PARSERS, CATEGORIES }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, parseStatement, categories, subscriptions, pushId, PARSERS }

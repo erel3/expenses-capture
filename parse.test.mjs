@@ -20,7 +20,7 @@ test('kaspi purchase keeps the push and adds parsed fields', () => {
     kzt: 3080,
     currency: '₸',
     merchant: 'YANDEX.GO',
-    category: 'transport',
+    category: '', // no merchant is named in code: corrections give categories
   })
 })
 
@@ -55,16 +55,22 @@ test('kaspi refund is a negative amount', () => {
   assert.equal(r.amount, -204.5)
   assert.equal(r.kzt, -204.5)
   assert.equal(r.merchant, 'WOLT.COM')
-  assert.equal(r.category, 'food')
+  assert.equal(r.category, '')
 })
 
-test('a merchant carrying an invoice number still gets its category', () => {
-  const r = parse({
-    ...kaspi,
-    body: 'Покупка: 28,74 € (14 607,97 ₸)\nLinkedIn P0000000000\nДоступно: 1 ₸',
-  })
-  assert.equal(r.kzt, 14607.97)
-  assert.equal(r.category, 'subscriptions')
+test('a merchant correction covers every merchant starting with it, the longest wins', () => {
+  const line = (merchant) => JSON.stringify({ ...kaspi, body: `Покупка: 1 000 ₸\n${merchant}\nДоступно: 1 ₸` })
+  const edit = (merchant, value) => JSON.stringify({ time, edit: 'category', merchant, value })
+  const edits = [edit('LINKEDIN', 'subscriptions'), edit('GLOVO', 'food'), edit('GLOVO GLOVO AL0000000', 'gifts')].join('\n')
+  const out = lib.reparseLines(['LinkedIn P0000000000', 'GLOVO GLOVO AL1111111', 'GLOVO GLOVO AL0000000', 'UNKNOWN'].map(line).join('\n'), edits)
+  assert.deepEqual(out.map((p) => p.category), ['subscriptions', 'food', 'gifts', ''])
+  const word = lib.reparseLines(['SMALLWORLD SHOP', 'SMALL', 'WOLT.COM'].map(line).join('\n'),
+    [edit('SMALL', 'food'), edit('WOLT', 'food')].join('\n'))
+  assert.deepEqual(word.map((p) => p.category), ['', 'food', 'food']) // whole words only
+  assert.equal(lib.reparseLines(line('ABR DEL PAPA'), edit('ABR ', 'food'))[0].category, 'food') // a key ending in a space
+  // the apps write the name as it recurs: no quotes, no legal form, no invoice code
+  const typed = lib.reparseLines(line('TOO "MBE KZ"'), JSON.stringify({ time, edit: 'category', merchant: 'MBE KZ', value: 'post' }))
+  assert.equal(typed[0].category, 'post')
 })
 
 test('non-purchase kaspi push is kept as received', () => {
@@ -97,7 +103,7 @@ test('freedom debit becomes a payment', () => {
     kzt: 16586,
     currency: '₸',
     merchant: 'Arbuz.kz',
-    category: 'food',
+    category: '',
   })
 })
 
@@ -115,7 +121,7 @@ test('freedom refund is a negative amount', () => {
   })
   assert.equal(r.amount, -588)
   assert.equal(r.merchant, 'Arbuz.kz')
-  assert.equal(r.category, 'food')
+  assert.equal(r.category, '')
 })
 
 test('freedom cashback cancel is kept as received', () => {
@@ -158,9 +164,10 @@ test('a manual entry keeps the category picked for it', () => {
   assert.equal(parse(parse(n)).category, 'food')
 })
 
-test('a manual entry without a category falls back to the merchant table', () => {
-  const r = parse({ time, app: 'Manual', title: 'YANDEX.GO', subtitle: 'other', body: '2480' })
-  assert.equal(r.category, 'transport')
+test('a manual entry without a category falls back to its merchant\'s correction', () => {
+  const typed = JSON.stringify({ time, app: 'Manual', title: 'YANDEX.GO', subtitle: 'other', body: '2480' })
+  const edits = JSON.stringify({ time, edit: 'category', merchant: 'YANDEX.GO', value: 'transport' })
+  assert.equal(lib.reparseLines(typed, edits)[0].category, 'transport')
   assert.equal(parse({ time, app: 'Manual', title: 'cash', subtitle: 'other', body: '900' }).category, '')
 })
 

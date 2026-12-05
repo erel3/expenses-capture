@@ -57,7 +57,7 @@ test('a statement becomes a header and one line per row, the partial issue day l
 })
 
 test('statement rows: purchases, refunds, foreign, transfers, fees, cash, settlement, money in', () => {
-  const out = lib.reparseLines(file)
+  const out = lib.reparseLines(file, JSON.stringify({ time: '2026-11-01T00:00:00+05:00', edit: 'category', merchant: 'LINKEDIN', value: 'subscriptions' }))
   assert.deepEqual(byMerchant(out, 'ИП ТЕСТ').map((p) => p.kzt), [1400, 1400]) // two coffees stay two
   const linkedin = byMerchant(out, 'LinkedIn P0000000000')[0]
   assert.deepEqual([linkedin.amount, linkedin.currency, linkedin.kzt, linkedin.category], [28.74, 'EUR', 14607.97, 'subscriptions'])

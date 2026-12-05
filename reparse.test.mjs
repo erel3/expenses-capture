@@ -64,11 +64,12 @@ test('every push gets an id that does not change between reads', () => {
   assert.deepEqual(reparse(lines).map((p) => p.id), first.map((p) => p.id))
 })
 
-test('a payment correction beats the merchant one, which beats the table', () => {
+test('a payment correction beats the merchant one, the longer merchant the shorter', () => {
   const lines = [wolt('2026-11-20T10:00:00+05:00', 1000), wolt('2026-11-21T10:00:00+05:00', 2000)]
-  const [a, b] = reparse(lines)
-  assert.equal(a.category, 'food')  // the table: WOLT -> food
+  const [a] = reparse(lines)
+  assert.equal(a.category, '')  // no correction yet: no category
   const edits = [
+    edit({ time: '2026-11-23T10:00:00+05:00', edit: 'category', merchant: 'WOLT', value: 'food' }),
     edit({ time: '2026-11-22T10:00:00+05:00', edit: 'category', merchant: 'WOLT.COM', value: 'delivery' }),
     edit({ time: '2026-11-21T09:00:00+05:00', edit: 'category', id: a.id, value: 'gifts' }),
   ].join('\n')
@@ -76,7 +77,7 @@ test('a payment correction beats the merchant one, which beats the table', () =>
   assert.equal(out[0].category, 'gifts')  // its own, even though older than the merchant's
   assert.equal(out[1].category, 'delivery')
   assert.deepEqual(out[1].edited, ['category'])
-  assert.deepEqual(lib.categories(edits), ['transport', 'food', 'subscriptions', 'delivery', 'gifts', 'other'])
+  assert.deepEqual(lib.categories(edits), ['food', 'transport', 'subscriptions', 'delivery', 'gifts', 'other'])
 })
 
 test('the latest correction of a target wins, whichever device wrote it', () => {
