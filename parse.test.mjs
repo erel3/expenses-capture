@@ -192,3 +192,18 @@ test('a Freedom payment in dollars costs the balance difference, checked against
   assert.equal(cost([kaspi, spoiled, aws]), Math.round(125.74 * (4554.59 / 9.9) * 100) / 100)
   assert.equal(cost([topUp, aws]), undefined) // no rate known: no tenge, as before
 })
+
+test('Halyk: money from a person is a payback, money from anyone else greyed', () => {
+  const halyk = (body) => parse({ time: '2026-12-03T12:23:00+05:00', app: 'Halyk', title: '', subtitle: '', body })
+  const back = halyk('You received a transfer: 106 499 ₸. Пример Примерович П..: Ai tools')
+  assert.deepEqual([back.merchant, back.amount, back.kzt, back.category, back.payback], ['Пример Примерович П.', -106499, -106499, 'transfers', true])
+  assert.equal(halyk('You received a transfer: 5 000 ₸. Пример П.').merchant, 'Пример П.')
+  assert.equal(halyk('You received a transfer: 5 000 ₸. TOO SHOP.').kind, 'income')
+  assert.equal(halyk('Up to 20% back with Halyk Restaurants').amount, undefined)
+})
+
+test('Freedom: a move between own accounts is listed greyed, never counted', () => {
+  const r = parse({ time: '2026-12-04T23:21:00+05:00', app: 'Freedom', title: 'Перевод между своими счетами', subtitle: '',
+    body: '+20 485,35 ₸\nДоступно 1 000,00 ₸\nПополнено Deposit Card **0000' })
+  assert.deepEqual([r.kind, r.kzt, r.operation], ['own', 20485.35, 'Поступление со своего счета'])
+})

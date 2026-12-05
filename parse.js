@@ -93,6 +93,14 @@ const PARSERS = [
     parse(n) {
       const m = n.body.match(/^\s*([-−+])\s*([\d\s]+(?:,\d+)?)\s*(\S+)/)
       if (!m) return null
+      // "Перевод между своими счетами", "+20 485,35 ₸" (seen 2026-12-04): a move between own
+      // accounts, listed greyed, never counted; named like the statement's own moves.
+      if (/своими счетами/.test(n.title)) {
+        const value = number(m[2])
+        const into = m[1] === '+'
+        return { amount: value, currency: m[3], kzt: value, merchant: n.title.trim(), kind: 'own',
+          operation: into ? 'Поступление со своего счета' : 'Перевод на свой счет' }
+      }
       const refund = m[1] === '+'
       if (refund && !/^\s*Возврат/.test(n.title)) return null
       // (?:^|\s), not \b: JS word boundaries are ASCII only and never match before "за".
@@ -100,6 +108,23 @@ const PARSERS = [
       const merchant = ((named || [])[1] || '').trim()
       const hit = { amount: (refund ? -1 : 1) * number(m[2]), currency: m[3], merchant }
       return /^Перевод\s/.test(n.title) ? { ...hit, category: 'transfers', transfer: true } : hit
+    },
+  },
+  {
+    // Halyk, money in (English app, seen 2026-12-03): "You received a transfer: 5 000 ₸. Пример
+    // Примерович П..: note" (the sender's initial dot, then one more before the note). From a
+    // person a payback (refund), as with Kaspi; from anyone else money in, greyed. Halyk payments
+    // stay raw until one is captured.
+    match: (n) => /halyk/i.test(n.app),
+    parse(n) {
+      const m = n.body.match(/^You received a transfer:\s*([\d\s]+(?:[.,]\d+)?)\s*(\S+?)\.\s+([^:]+?)\.*(?::\s*([\s\S]*))?$/)
+      if (!m) return null
+      const name = m[3].trim()
+      const from = /\s\p{L}$/u.test(name) ? `${name}.` : name
+      const value = number(m[1])
+      return PERSON.test(from)
+        ? { amount: -value, currency: m[2], kzt: -value, merchant: from, category: 'transfers', payback: true }
+        : { amount: value, currency: m[2], kzt: value, merchant: from, kind: 'income' }
     },
   },
   {
