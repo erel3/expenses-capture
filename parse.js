@@ -337,11 +337,15 @@ function applyEdits(p, edits) {
   return p
 }
 
-// A merchant as its charges recur: upper case, no quotes, no invoice number ("LinkedIn P0000000000"
-// and "STEAMGAMES.COM 4259522985" print a new one each time), one space.
+// A merchant as its charges recur: upper case, no quotes, no invoice code (a last word of 6 or more
+// letters and digits with a digit in it: "LinkedIn P0000000000", "Spotify P46E56FF4F" since
+// 2026-09, "STEAMGAMES.COM 4259522985"), no legal form ("Spotify AB" and "SPOTIFY", "ИП GOOD" and
+// "IP GOOD" are one merchant), one space.
 function recurringKey(merchant) {
-  return String(merchant || '').toUpperCase().replace(/["«»]/g, '')
-    .replace(/[\s*]*[A-Z]?\d{5,}.*$/, '').replace(/\s+/g, ' ').trim()
+  return String(merchant || '').toUpperCase().replace(/["«»]/g, ' ')
+    .replace(/[\s*]+(?=[A-Z0-9]*\d)[A-Z0-9]{6,}(?:[\s,].*)?$/, '')
+    .replace(/^(?:ТОО|TOO|ИП|IP)\s+/, '').replace(/[\s,]+(?:AB|LLC|INC\.?|LTD\.?|LIMITED|B\.V\.?|GMBH)$/, '')
+    .replace(/\s+/g, ' ').trim()
 }
 
 // Subscriptions (owner, 2026-12-06): merchants charged on a regular interval (monthly, every two

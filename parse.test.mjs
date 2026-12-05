@@ -238,5 +238,7 @@ test('a recurring key drops invoice numbers and quotes', () => {
   const key = (merchant) => lib.reparseLines(JSON.stringify({ time: '2026-11-23T17:12:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '',
     body: `Покупка: 1 000 ₸\n${merchant}\nДоступно: 1 ₸` }))[0].recurring
   assert.equal(key('LinkedIn P0000000000'), 'LINKEDIN')
-  assert.equal(key('TOO "MBE  KZ"'), 'TOO MBE KZ')
+  assert.equal(key('TOO "MBE  KZ"'), 'MBE KZ')
+  assert.deepEqual(['Spotify P46E56FF4F', 'Spotify AB', 'SPOTIFY'].map(key), ['SPOTIFY', 'SPOTIFY', 'SPOTIFY'])
+  assert.deepEqual(['ИП GOOD', 'IP GOOD', 'STEAMGAMES.COM 4259522985', 'ТОО ALTYN DALA 2026'].map(key), ['GOOD', 'GOOD', 'STEAMGAMES.COM', 'ALTYN DALA 2026'])
 })
