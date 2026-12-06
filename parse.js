@@ -426,12 +426,9 @@ function categories(editsText) {
 // from `editsText` applied. Used by reparse.mjs and by the Expenses apps (run in JavaScriptCore),
 // so all count the same. A line that is not JSON (iCloud mid-sync, a torn append) is kept as a
 // push titled "unreadable line" rather than dropped or fatal.
-function reparseLines(text, editsText, report) {
-  const edits = readEdits(editsText)
-  // Every line first, then in time order: the files are read one after another (Mac-2026.json
-  // sorts before archive-2026.json), and the duplicate rule below must meet each push after the
-  // earlier ones, or an older line looks like a repeat of a newer one and is dropped (seen
-  // 2026-11-25: a manual "Testing 200" from 15:25 vanished behind the same entry from 16:05).
+// Every line of the data files read: pushes and statement rows (`lines`), statement headers, and
+// lines that are no JSON. Probe lines (a hand run asking the write permission) are no push.
+function readLines(text) {
   const lines = []
   const unreadable = []
   const statements = []
@@ -454,6 +451,16 @@ function reparseLines(text, editsText, report) {
     }
     lines.push(n)
   }
+  return { lines, unreadable, statements }
+}
+
+function reparseLines(text, editsText, report) {
+  const edits = readEdits(editsText)
+  // Every line first, then in time order: the files are read one after another (Mac-2026.json
+  // sorts before archive-2026.json), and the duplicate rule below must meet each push after the
+  // earlier ones, or an older line looks like a repeat of a newer one and is dropped (seen
+  // 2026-11-25: a manual "Testing 200" from 15:25 vanished behind the same entry from 16:05).
+  const { lines, unreadable, statements } = readLines(text)
   const rows = ownRows(lines, statements, report)
   const at = (n) => Date.parse(n.time) || 0
   rows.sort((a, b) => at(a) - at(b))
@@ -494,6 +501,22 @@ function covers(s, day) {
 // Every day takes its rows from ONE statement: the latest issued that covers it. Two statements
 // overlap (03.11–02.12 after 25.11.25–24.11.26), and the bank may have changed a row between them
 // (a held amount settled differently): matching rows by id alone would then count both versions.
+// Every push as it was captured (bank pushes and typed entries, the same line once; no statement
+// rows), parsed and with the id reparseLines gives it, newest first: what the apps' Raw list
+// shows, each marked by whether reparseLines used it (a payment, a greyed row, folded into a
+// statement row through its `aliases`) or not (no parser for it, a repeat, not in the statement).
+function captured(text) {
+  const { lines, unreadable } = readLines(text)
+  const out = new Map()
+  for (const n of lines) {
+    if (n.app === 'Kaspi statement') continue
+    const id = pushId(n)
+    if (!out.has(id)) out.set(id, { ...parse(n), id })
+  }
+  const at = (p) => Date.parse(p.time) || 0
+  return [...[...out.values()].sort((a, b) => at(b) - at(a)), ...unreadable]
+}
+
 // The rows the later statement replaced and does not list the same are reported, never silent.
 function ownRows(lines, statements, report) {
   if (!statements.length) return lines
@@ -757,4 +780,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, parseStatement, categories, subscriptions, pushId, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, PARSERS }

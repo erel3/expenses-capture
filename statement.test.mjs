@@ -228,3 +228,16 @@ test('a transfer naming no card is spending, never asked', () => {
   const transfers = lib.reparseLines(two).filter((p) => p.transfer)
   assert.deepEqual(transfers.map((p) => [p.ownQuestion, p.ownKey, p.kind]), [[undefined, undefined, undefined], [undefined, undefined, undefined]])
 })
+
+test('captured lists every push once, newest first, with the id its statement row names in aliases', () => {
+  const day = lines(statement('25.11.26', '27.11.26', ['25.11.26 - 12 815,00 ₸ Покупка LANGAME'])
+    .replace('от 25 ноября 2026', 'от 28 ноября 2026'))
+  const typed = JSON.stringify({ time: '2026-11-26T00:02:00+05:00', app: 'Manual', title: 'Langame', subtitle: 'games', body: '12815' })
+  const ad = JSON.stringify({ time: '2026-11-26T09:00:00+05:00', app: 'Halyk', title: 'Up to 20% back', subtitle: '', body: 'Pay in venues' })
+  const text = [day, typed, ad, typed, '{"probe":true}', 'not json'].join('\n')
+  const all = lib.captured(text)
+  assert.deepEqual(all.map((p) => p.app), ['Halyk', 'Manual', ''], 'no statement rows, no probe, the typed line once, unreadable last')
+  const row = lib.reparseLines(text).find((p) => p.merchant === 'LANGAME')
+  assert.deepEqual(row.aliases, [all[1].id])
+  assert.equal(all[1].kzt, 12815, 'parsed like reparseLines parses it')
+})
