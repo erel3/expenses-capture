@@ -46,16 +46,18 @@ const BUILT_IN_RULES = [
     example: { title: 'Kaspi Gold', body: 'Вы совершаете платеж в SHOP 1 500 ₸\nКод: 000000' } },
   // Money in, "Пополнение: 5 000 ₸\nПример П.": from a person a payback (refund), else (salary,
   // another bank) listed greyed, as in statements.
-  { id: 'kaspi-money-in', app: 'Kaspi', kind: 'money-in', when: { body: { starts: 'Пополнение:' } },
+  // `account`: the card the rule's notifications are about; a push folds only into a statement of
+  // the same account (a Kaspi Red push never into a Gold statement), hence the title test.
+  { id: 'kaspi-money-in', app: 'Kaspi', kind: 'money-in', account: 'kaspi-gold', when: { title: { starts: 'Kaspi Gold' }, body: { starts: 'Пополнение:' } },
     amount: { after: 'Пополнение:' }, merchant: { lineAfter: 'Пополнение:' },
     example: { title: 'Kaspi Gold', body: 'Пополнение: 5 000 ₸\nПример П.\nДоступно: 1 ₸' } },
   // "Покупка: 3 080 ₸\nYANDEX.GO\nДоступно: 100 000,00 ₸", a foreign one "Покупка: 95,88 $ (43 674,30
   // ₸)\nFACEIT". The merchant is the line after "Покупка: …", wherever that line is: Kaspi sometimes
   // puts a heading first ("Банк продавца обрабатывает вашу покупку\nПокупка: 10 400 ₸\nQULPYNAI").
-  { id: 'kaspi-purchase', app: 'Kaspi', kind: 'payment', when: { body: { line: 'Покупка:' } },
+  { id: 'kaspi-purchase', app: 'Kaspi', kind: 'payment', account: 'kaspi-gold', when: { title: { starts: 'Kaspi Gold' }, body: { line: 'Покупка:' } },
     amount: { after: 'Покупка:' }, local: 'brackets', merchant: { lineAfter: 'Покупка:' },
     example: { title: 'Kaspi Gold', body: 'Покупка: 95,88 $ (43 674,30 ₸)\nSOME SHOP\nДоступно: 1 ₸' } },
-  { id: 'kaspi-refund', app: 'Kaspi', kind: 'refund', when: { body: { line: 'Отмена покупки:' } },
+  { id: 'kaspi-refund', app: 'Kaspi', kind: 'refund', account: 'kaspi-gold', when: { title: { starts: 'Kaspi Gold' }, body: { line: 'Отмена покупки:' } },
     amount: { after: 'Отмена покупки:' }, local: 'brackets', merchant: { lineAfter: 'Отмена покупки:' },
     example: { title: 'Kaspi Gold', body: 'Отмена покупки: 204,50 ₸\nWOLT.COM\nДоступно: 1 ₸' } },
   // Interest on a Kaspi Deposit: money in, greyed.
@@ -506,6 +508,9 @@ function parse(n, now = new Date(), rules = BUILT_IN_RULES) {
     const parser = rule ? undefined : PARSERS.find((p) => p.match(note))
     const hit = rule ? applyRule(rule, note) : parser ? parser.parse(note) : null
     if (!hit) return note
+    // The account its money moved on: the rule's, or a statement row's (its file's header kind).
+    const account = rule ? rule.account : note.app === 'Kaspi statement' ? note.account || 'kaspi-gold' : undefined
+    if (account && hit.amount !== undefined) hit.account = account
     // Money in, a move between own accounts: understood, listed greyed, never counted.
     if (hit.amount === undefined || hit.kind) return { ...note, ...hit }
     const kzt = hit.kzt ?? (hit.currency === '₸' ? hit.amount : undefined)
@@ -811,6 +816,10 @@ function reparseLines(text, editsText, report, rulesText) {
   return [...mergeStatements(out, statements, report).map((p) => applyEdits(p, edits)), ...unreadable]
 }
 
+// The account a statement (its header's kind: "kaspi-gold") and its rows are of.
+const statementAccount = (s) => s.statement || 'kaspi-gold'
+const rowAccount = (n) => n.account || 'kaspi-gold'
+
 // Whether statement `s` lists `day` whole: from <= day < to, and `to` itself only when the
 // statement was issued later (the issue day is partial and never written).
 function covers(s, day) {
@@ -842,15 +851,21 @@ function ownRows(lines, statements, report) {
   if (!statements.length) return lines
   const name = (s) => `${s.from}_${s.to}`
   const owners = new Map()
-  const owner = (day) => {
-    if (!owners.has(day)) {
-      const newest = statements.filter((s) => covers(s, day))
+  // Per account: a Gold statement never owns a day of another card's statement.
+  const owner = (day, account) => {
+    const key = `${account}|${day}`
+    if (!owners.has(key)) {
+      const newest = statements.filter((s) => statementAccount(s) === account && covers(s, day))
         .sort((a, b) => `${b.issued || b.to}|${b.to}`.localeCompare(`${a.issued || a.to}|${a.to}`))[0]
-      owners.set(day, newest && name(newest))
+      owners.set(key, newest && name(newest))
     }
-    return owners.get(day)
+    return owners.get(key)
   }
-  const mine = (n) => n.app !== 'Kaspi statement' || !n.statement || !owner(n.date) || owner(n.date) === n.statement
+  const mine = (n) => {
+    if (n.app !== 'Kaspi statement' || !n.statement) return true
+    const own = owner(n.date, rowAccount(n))
+    return !own || own === n.statement
+  }
   const kept = lines.filter(mine)
   const listed = new Set(kept.filter((n) => n.app === 'Kaspi statement').map((n) => `${n.date}|${n.seq}|${n.body}`))
   for (const n of lines) {
@@ -931,15 +946,22 @@ const sameMerchant = (a, b) => {
 function mergeStatements(list, statements, report) {
   if (!statements.length) return list
   const note = (event, p, row) => report?.push({ event, time: p.time, app: p.app, merchant: p.merchant, kzt: p.kzt, row: row?.merchant })
-  const covered = (day) => statements.some((s) => covers(s, day))
-  const rows = new Map() // day -> statement payment rows
+  // A day is covered for one account: a push folds only into its own account's statement rows.
+  const covered = (day, account) => statements.some((s) => statementAccount(s) === account && covers(s, day))
+  const coveredAny = (day) => statements.some((s) => covers(s, day))
+  const rows = new Map() // account|day -> statement payment rows
+  const byDay = new Map() // day -> every account's rows (typed entries fold into any)
   for (const p of list) {
     if (p.app === 'Kaspi statement' && p.amount !== undefined) {
       const day = dayOf(p)
-      if (!rows.has(day)) rows.set(day, [])
-      rows.get(day).push(p)
+      const key = `${p.account}|${day}`
+      if (!rows.has(key)) rows.set(key, [])
+      rows.get(key).push(p)
+      if (!byDay.has(day)) byDay.set(day, [])
+      byDay.get(day).push(p)
     }
   }
+  const rowsOf = (p, day) => rows.get(`${p.account}|${day}`) || []
   const used = new Set()
   const fold = (row, other, { time }) => {
     used.add(row)
@@ -950,12 +972,13 @@ function mergeStatements(list, statements, report) {
       row.dateOnly = false
     }
   }
-  const kaspiPush = (p) => p.app !== 'Kaspi statement' && /kaspi/i.test(p.app) && p.title === 'Kaspi Gold' && p.amount !== undefined
-  // Kaspi pushes find their rows first, all of them on their own day, then the rest on the day
-  // before or after with the same name (a push stamped 00:01 for a payment the bank dates the day
-  // before; at a statement's edge that neighbour may be the only covered day).
-  const near = (p) => [-1, 0, 1].some((d) => covered(shiftDay(dayOf(p), d)))
-  const pushes = list.filter((p) => kaspiPush(p) && near(p))
+  // A push of an account some statement lists (a rule gave it `account`).
+  const accountPush = (p) => p.app !== 'Kaspi statement' && Boolean(p.account) && p.amount !== undefined
+  // Pushes find their rows first, all of them on their own day, then the rest on the day before or
+  // after with the same name (a push stamped 00:01 for a payment the bank dates the day before; at
+  // a statement's edge that neighbour may be the only covered day).
+  const near = (p) => [-1, 0, 1].some((d) => covered(shiftDay(dayOf(p), d), p.account))
+  const pushes = list.filter((p) => accountPush(p) && near(p))
   const matched = new Map() // push -> [row, how]
   const take = (p, candidates, how, needName) => {
     const free = candidates.filter((r) => !used.has(r) && r.kzt === p.kzt)
@@ -964,9 +987,9 @@ function mergeStatements(list, statements, report) {
     used.add(row)
     matched.set(p, [row, how])
   }
-  for (const p of pushes) take(p, rows.get(dayOf(p)) || [], 'push folded', false)
+  for (const p of pushes) take(p, rowsOf(p, dayOf(p)), 'push folded', false)
   for (const p of pushes.filter((q) => !matched.has(q))) {
-    take(p, [-1, 1].flatMap((d) => rows.get(shiftDay(dayOf(p), d)) || []), 'push folded (next to its day)', true)
+    take(p, [-1, 1].flatMap((d) => rowsOf(p, shiftDay(dayOf(p), d))), 'push folded (next to its day)', true)
   }
   const out = []
   for (const p of list) {
@@ -977,11 +1000,11 @@ function mergeStatements(list, statements, report) {
       note(how, p, row)
       continue
     }
-    if (kaspiPush(p) && covered(day)) {
+    if (accountPush(p) && covered(day, p.account)) {
       // Statement wins: a push the bank did not list is no payment of that card. Only inside a
       // statement, though: on its first or last day the payment may sit on the day outside it
       // (posted after the issue), so the push stays until a statement covers that day too.
-      if (covered(shiftDay(day, -1)) && covered(shiftDay(day, 1))) {
+      if (covered(shiftDay(day, -1), p.account) && covered(shiftDay(day, 1), p.account)) {
         note('push dropped (not in the statement)', p)
         continue
       }
@@ -991,7 +1014,7 @@ function mergeStatements(list, statements, report) {
     }
     const manual = p.app === 'Manual' && p.amount !== undefined
     // A typed entry may belong to the day before or after (typed after midnight).
-    if (!manual || ![-1, 0, 1].some((d) => covered(shiftDay(day, d)))) {
+    if (!manual || ![-1, 0, 1].some((d) => coveredAny(shiftDay(day, d)))) {
       out.push(p)
       continue
     }
@@ -999,8 +1022,8 @@ function mergeStatements(list, statements, report) {
     // tenge, or a statement purchase with the same tenge and the same name (typed "Langame", the
     // bank's "LANGAME") on that day or one either side (typed after midnight). Never a cash entry,
     // never a different name: a cash coffee of 1 500 ₸ and a card's 1 500 ₸ are two payments.
-    const free = (rows.get(day) || []).filter((r) => !used.has(r) && r.kzt === p.kzt)
-    const around = [-1, 0, 1].flatMap((d) => rows.get(shiftDay(day, d)) || [])
+    const free = (byDay.get(day) || []).filter((r) => !used.has(r) && r.kzt === p.kzt)
+    const around = [-1, 0, 1].flatMap((d) => byDay.get(shiftDay(day, d)) || [])
       .filter((r) => !used.has(r) && r.kzt === p.kzt)
     const row = p.category === 'cash' ? undefined
       : (free.find((r) => r.transfer) || around.find((r) => !r.transfer && sameMerchant(r.merchant, p.merchant || p.title)))

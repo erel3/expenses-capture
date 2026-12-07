@@ -241,3 +241,22 @@ test('captured lists every push once, newest first, with the id its statement ro
   assert.deepEqual(row.aliases, [all[1].id])
   assert.equal(all[1].kzt, 12815, 'parsed like reparseLines parses it')
 })
+
+test('a push of another card never folds into a Gold statement, nor is dropped by it', () => {
+  // A Kaspi Red purchase: no built-in rule reads it (the Gold rules test the title); an own rule does,
+  // with no account, so the Gold statement leaves it alone.
+  const red = JSON.stringify({ time: '2026-11-23T20:00:00+05:00', app: 'Kaspi.kz', title: 'Kaspi Red', subtitle: '',
+    body: 'Покупка: 999 ₸\nRED SHOP\nДоступно: 1 ₸' })
+  assert.equal(lib.parse(JSON.parse(red)).amount, undefined, 'not a Gold notification')
+  const own = JSON.stringify({ time: '2026-11-01T00:00:00+05:00', rule: { id: 'own-red', app: 'Kaspi', kind: 'payment',
+    when: { title: { starts: 'Kaspi Red' } }, amount: { after: 'Покупка:' }, merchant: { lineAfter: 'Покупка:' } } })
+  const report = []
+  const out = lib.reparseLines([file, red].join('\n'), '', report, own)
+  assert.equal(byMerchant(out, 'RED SHOP').length, 1, 'kept: a statement of another account says nothing about it')
+  assert.equal(report.filter((r) => r.merchant === 'RED SHOP').length, 0)
+})
+
+test('statement rows and Gold pushes carry their account', () => {
+  const out = lib.reparseLines(file)
+  assert.ok(out.filter((p) => p.app === 'Kaspi statement' && p.amount !== undefined).every((p) => p.account === 'kaspi-gold'))
+})

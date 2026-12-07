@@ -17,6 +17,7 @@ test('kaspi purchase keeps the push and adds parsed fields', () => {
   assert.deepEqual(parse(kaspi), {
     ...kaspi,
     amount: 3080,
+    account: 'kaspi-gold',
     kzt: 3080,
     currency: '₸',
     merchant: 'YANDEX.GO',
