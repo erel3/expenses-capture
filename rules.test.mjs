@@ -62,3 +62,71 @@ test('a stored security code is read by no one', () => {
   assert.deepEqual(lib.reparseLines(`${code}\n${buy}`, '').map((p) => p.merchant), ['SHOP'])
   assert.deepEqual(lib.captured(`${code}\n${buy}`).map((p) => p.merchant), ['SHOP'])
 })
+
+// The rules files (rules-<device>-<id>.json): own rules, switches, deletes; last line per id wins.
+const ad = { time, app: 'Kaspi.kz', title: 'Kaspi Гид', subtitle: '', body: 'Новые предложения недели' }
+const purchase = { time, app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '', body: 'Покупка: 2 500 ₸\nSMALL\nДоступно: 1 ₸' }
+const ignoreAds = { id: 'own-ads', app: 'Kaspi', kind: 'ignore', when: { title: { starts: 'Kaspi Гид' } } }
+const lines = (...entries) => entries.map((e, i) => JSON.stringify({ time: `2026-12-07T12:00:0${i}+05:00`, ...e })).join('\n')
+
+test('no rules file: the built-ins as they are', () => {
+  assert.equal(lib.activeRules('').length, lib.BUILT_IN_RULES.length)
+  assert.equal(lib.parse(ad).kind, undefined)
+})
+
+test('an own rule reads what no built-in does, and comes before them', () => {
+  const rules = lib.activeRules(lines({ rule: ignoreAds }))
+  assert.equal(rules[0].id, 'own-ads')
+  assert.equal(lib.parse(ad, undefined, rules).kind, 'ignore')
+  const own = { id: 'own-purchase', app: 'Kaspi', kind: 'refund', when: { body: { line: 'Покупка:' } },
+    amount: { after: 'Покупка:' }, merchant: { title: true } }
+  const first = lib.parse(purchase, undefined, lib.activeRules(lines({ rule: own })))
+  assert.deepEqual([first.amount, first.merchant], [-2500, 'Kaspi Gold'], 'the own rule, not kaspi-purchase')
+})
+
+test('switching a built-in off leaves its notifications unread; on again reads them', () => {
+  const off = lines({ 'rule-off': 'kaspi-purchase' })
+  assert.equal(lib.parse(purchase, undefined, lib.activeRules(off)).amount, undefined)
+  const on = lines({ 'rule-off': 'kaspi-purchase' }, { 'rule-on': 'kaspi-purchase' })
+  assert.equal(lib.parse(purchase, undefined, lib.activeRules(on)).amount, 2500)
+})
+
+test('last line per rule wins, by time, whatever file order', () => {
+  const changed = { ...ignoreAds, kind: 'dont-save' }
+  const text = [
+    JSON.stringify({ time: '2026-12-07T12:00:05+05:00', rule: changed }),
+    JSON.stringify({ time: '2026-12-07T12:00:01+05:00', rule: ignoreAds })
+  ].join('\n')
+  assert.equal(lib.shouldSave(ad, text), false)
+  assert.equal(lib.shouldSave(ad, lines({ rule: changed }, { 'rule-delete': 'own-ads' })), true)
+})
+
+test('an own rule that cannot work is left out, not fatal', () => {
+  const broken = [
+    { id: 'x1', app: 'Kaspi', kind: 'payment', when: { title: { starts: 'Kaspi' } } }, // money with no amount
+    { id: 'x2', app: 'Kaspi', kind: 'payment', amount: { regex: '(' } }, // regex does not compile
+    { id: 'x3', kind: 'ignore' }, // no app
+    { id: 'x4', app: 'Kaspi', kind: 'dont-save' }, // would throw away every Kaspi notification
+    { id: 'kaspi-purchase', app: 'Kaspi', kind: 'ignore' } // a built-in's id
+  ]
+  const text = lines(...broken.map((rule) => ({ rule }))) + '\n{torn'
+  assert.equal(lib.activeRules(text).length, lib.BUILT_IN_RULES.length)
+})
+
+test('the rules list: own first, switches, what each example reads', () => {
+  const list = lib.ruleList(lines({ rule: ignoreAds }, { 'rule-off': 'kaspi-refund' }))
+  assert.deepEqual([list[0].id, list[0].builtIn, list[0].enabled], ['own-ads', false, true])
+  assert.equal(list.find((r) => r.id === 'kaspi-refund').enabled, false)
+  assert.deepEqual(list.find((r) => r.id === 'kaspi-purchase').reads,
+    { amount: 95.88, currency: '$', kzt: 43674.3, merchant: 'SOME SHOP', kind: undefined })
+})
+
+test('reparseLines and captured take the rules', () => {
+  const text = [ad, purchase].map((n) => JSON.stringify(n)).join('\n')
+  const rules = lines({ rule: ignoreAds })
+  assert.equal(lib.captured(text, rules).find((n) => n.title === 'Kaspi Гид').kind, 'ignore')
+  assert.equal(lib.captured(text).find((n) => n.title === 'Kaspi Гид').kind, undefined)
+  const dontSave = lines({ rule: { ...ignoreAds, kind: 'dont-save' } })
+  assert.equal(lib.captured(text, dontSave).length, 1, 'a stored line a dont-save rule covers is skipped')
+  assert.equal(lib.reparseLines(text, '', undefined, lines({ 'rule-off': 'kaspi-purchase' })).filter((p) => p.amount).length, 0)
+})

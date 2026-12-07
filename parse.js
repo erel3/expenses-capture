@@ -202,13 +202,90 @@ function applyRule(rule, n) {
   return null
 }
 
+// The rules files the apps write (rules-<device>-<id>.json), oldest first; the last line per rule
+// id wins, every device's together:
+//   {"time", "rule": {id, app, kind, …}}     an own rule, added or changed
+//   {"time", "rule-off" | "rule-on": id}      a rule (own or built-in) switched
+//   {"time", "rule-delete": id}               an own rule gone
+// An own rule that cannot work (no app or kind, a money kind without an amount, a regex that does
+// not compile) is left out rather than breaking every read.
+const KINDS = ['payment', 'refund', 'transfer', 'money-in', 'own', 'ignore', 'dont-save']
+const MONEY = ['payment', 'refund', 'transfer', 'money-in', 'own']
+function usable(rule) {
+  if (!rule || typeof rule !== 'object' || !rule.id || !rule.app || !KINDS.includes(rule.kind)) return false
+  if (MONEY.includes(rule.kind) && !(rule.amount && (rule.amount.after || rule.amount.start || rule.amount.regex))) return false
+  // Don't save throws a notification away before it is written, for good: never for every
+  // notification of an app, only for ones a title or body condition names.
+  if (rule.kind === 'dont-save' && !(rule.when && (rule.when.title || rule.when.body))) return false
+  try {
+    if (rule.amount && rule.amount.regex) new RegExp(rule.amount.regex)
+  } catch (_) {
+    return false
+  }
+  return true
+}
+
+function readRules(text) {
+  const lines = []
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const e = JSON.parse(line)
+      if (e && typeof e === 'object') lines.push(e)
+    } catch (_) {
+      // a torn line mid-sync: the next read has it whole
+    }
+  }
+  lines.sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0))
+  const own = new Map() // id -> rule, in the order first added
+  const off = new Set()
+  for (const e of lines) {
+    if (e.rule && e.rule.id) own.set(e.rule.id, e.rule)
+    else if (e['rule-delete']) own.delete(e['rule-delete'])
+    else if (e['rule-off']) off.add(e['rule-off'])
+    else if (e['rule-on']) off.delete(e['rule-on'])
+  }
+  const builtIn = new Set(BUILT_IN_RULES.map((r) => r.id))
+  return { own: [...own.values()].filter((r) => !builtIn.has(r.id) && usable(r)), off }
+}
+
+// The rules in force: own rules first (a user's rule beats a built-in one), then the built-ins,
+// each unless switched off.
+function activeRules(rulesText) {
+  const { own, off } = readRules(rulesText)
+  return [...own, ...BUILT_IN_RULES].filter((r) => !off.has(r.id))
+}
+
+// Every rule, for the apps' rules screen: own first, each with whether it is on, and what it reads
+// from its example.
+function ruleList(rulesText) {
+  const { own, off } = readRules(rulesText)
+  return [...own.map((r) => ({ ...r, builtIn: false })), ...BUILT_IN_RULES.map((r) => ({ ...r, builtIn: true }))]
+    .map((r) => {
+      const out = { ...r, enabled: !off.has(r.id) }
+      if (r.example) {
+        try {
+          const hit = applyRule(r, { app: r.app, title: String(r.example.title || ''), body: String(r.example.body || '') })
+          if (hit) out.reads = { amount: hit.amount, currency: hit.currency, kzt: hit.kzt, merchant: hit.merchant, kind: hit.kind }
+        } catch (_) {
+          // an example the rule cannot read: shown without what it reads
+        }
+      }
+      return out
+    })
+}
+
 // The rule that reads a notification: the first that matches, or none.
-const ruleFor = (n) => BUILT_IN_RULES.find((r) => ruleMatches(r, n))
+const ruleFor = (n, rules = BUILT_IN_RULES) => rules.find((r) => ruleMatches(r, n))
 
 // Whether a captured notification may be written at all (Log Payment asks before writing).
-function shouldSave(n) {
+function shouldSave(n, rulesText) {
+  return allowed(n, activeRules(rulesText))
+}
+
+function allowed(n, rules) {
   const note = { app: String(n.app || ''), title: String(n.title || ''), body: String(n.body || '') }
-  const rule = ruleFor(note)
+  const rule = ruleFor(note, rules)
   return !rule || rule.kind !== 'dont-save'
 }
 
@@ -285,7 +362,7 @@ function localIso(d) {
 // n: what the automation sent ({app, title, subtitle, body}, any other field kept as is), plus
 // time and old parsed fields when re-parsing. time is kept when present, stamped otherwise; old
 // parsed fields are dropped and computed again.
-function parse(n, now = new Date()) {
+function parse(n, now = new Date(), rules = BUILT_IN_RULES) {
   const received = { ...n }
   for (const k of ['time', 'amount', 'kzt', 'currency', 'merchant', 'category', 'error', 'id', 'hidden', 'edited',
     'kind', 'dateOnly', 'operation', 'transfer', 'settlement', 'aliases', 'merged', 'payback', 'ownKey', 'ownQuestion', 'recurring']) {
@@ -301,7 +378,7 @@ function parse(n, now = new Date()) {
   // Capturing every push matters more than parsing it: a parser that throws on a format nobody
   // has seen yet must not cost the line, so the push is kept with the error instead.
   try {
-    const rule = note.app === 'Manual' || note.app === 'Kaspi statement' ? undefined : ruleFor(note)
+    const rule = note.app === 'Manual' || note.app === 'Kaspi statement' ? undefined : ruleFor(note, rules)
     const parser = rule ? undefined : PARSERS.find((p) => p.match(note))
     const hit = rule ? applyRule(rule, note) : parser ? parser.parse(note) : null
     if (!hit) return note
@@ -538,7 +615,7 @@ function categories(editsText) {
 // push titled "unreadable line" rather than dropped or fatal.
 // Every line of the data files read: pushes and statement rows (`lines`), statement headers, and
 // lines that are no JSON. Probe lines (a hand run asking the write permission) are no push.
-function readLines(text) {
+function readLines(text, rules = BUILT_IN_RULES) {
   const lines = []
   const unreadable = []
   const statements = []
@@ -556,7 +633,7 @@ function readLines(text) {
     if (!n || typeof n !== 'object' || n.probe) continue
     // A security code saved before its Don't save rule existed: read by no one (the purge that
     // removes it from the file is to come).
-    if (n.app && !shouldSave(n)) continue
+    if (n.app && !allowed(n, rules)) continue
     // A statement file's first line: the days it covers, not a push.
     if (n.statement && !n.app) {
       statements.push(n)
@@ -567,13 +644,14 @@ function readLines(text) {
   return { lines, unreadable, statements }
 }
 
-function reparseLines(text, editsText, report) {
+function reparseLines(text, editsText, report, rulesText) {
   const edits = readEdits(editsText)
+  const rules = activeRules(rulesText)
   // Every line first, then in time order: the files are read one after another (Mac-2026.json
   // sorts before archive-2026.json), and the duplicate rule below must meet each push after the
   // earlier ones, or an older line looks like a repeat of a newer one and is dropped (seen
   // 2026-11-25: a manual "Testing 200" from 15:25 vanished behind the same entry from 16:05).
-  const { lines, unreadable, statements } = readLines(text)
+  const { lines, unreadable, statements } = readLines(text, rules)
   const rows = ownRows(lines, statements, report)
   const at = (n) => Date.parse(n.time) || 0
   rows.sort((a, b) => at(a) - at(b))
@@ -597,7 +675,7 @@ function reparseLines(text, editsText, report) {
       seen.set(key, at(n))
       if (before !== undefined && at(n) - before < SAME_PUSH_MS) continue
     }
-    const p = parse(n)
+    const p = parse(n, undefined, rules)
     p.id = id
     out.push(p)
   }
@@ -618,13 +696,14 @@ function covers(s, day) {
 // rows), parsed and with the id reparseLines gives it, newest first: what the apps' Raw list
 // shows, each marked by whether reparseLines used it (a payment, a greyed row, folded into a
 // statement row through its `aliases`) or not (no parser for it, a repeat, not in the statement).
-function captured(text) {
-  const { lines, unreadable } = readLines(text)
+function captured(text, rulesText) {
+  const rules = activeRules(rulesText)
+  const { lines, unreadable } = readLines(text, rules)
   const out = new Map()
   for (const n of lines) {
     if (n.app === 'Kaspi statement') continue
     const id = pushId(n)
-    if (!out.has(id)) out.set(id, { ...parse(n), id })
+    if (!out.has(id)) out.set(id, { ...parse(n, undefined, rules), id })
   }
   const at = (p) => Date.parse(p.time) || 0
   return [...[...out.values()].sort((a, b) => at(b) - at(a)), ...unreadable]
@@ -893,4 +972,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, BUILT_IN_RULES, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, BUILT_IN_RULES, PARSERS }
