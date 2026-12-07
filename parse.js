@@ -426,7 +426,7 @@ function pushId(n) {
 // starts with it, up to a word's end ("GLOVO" covers "GLOVO GLOVO ALSQ11URK", an order code each
 // time; "SMALL" not "SMALLWORLD"); the longest that fits wins, so "WOLT.COM" beats "WOLT".
 function readEdits(text) {
-  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
+  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), seen: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
   const lines = []
   for (const line of String(text || '').split('\n')) {
     if (!line.trim()) continue
@@ -444,6 +444,9 @@ function readEdits(text) {
     else if (e.edit === 'category' && e.merchant) edits.merchant.set(String(e.merchant).toUpperCase(), String(e.value ?? ''))
     else if (e.edit === 'amount' && e.id && Number.isFinite(Number(e.value))) edits.amount.set(e.id, Number(e.value))
     else if ((e.edit === 'hide' || e.edit === 'unhide') && e.id) edits.hidden.set(e.id, e.edit === 'hide')
+    // {"edit": "seen", "id"}: a notification no rule reads (an ad), looked at, nothing to do.
+    // Unlike hide it never touches money: a rule made later still reads it and counts it.
+    else if ((e.edit === 'seen' || e.edit === 'unseen') && e.id) edits.seen.set(e.id, e.edit === 'seen')
     // {"edit": "own", "value": "*0000"}: a transfer whose details hold this is to the owner's own
     // card or account, so no spending. "not-own" takes it back, and is the answer "not mine" to the
     // apps' question: either answer ends the question.
@@ -507,6 +510,7 @@ function applyEdits(p, edits) {
     }
   }
   if (latest(edits.hidden)) p.hidden = true
+  if (p.amount === undefined && !p.kind && latest(edits.seen)) p.seen = true
   if (changed.length) p.edited = changed
   return p
 }

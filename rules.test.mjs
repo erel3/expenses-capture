@@ -121,6 +121,19 @@ test('the rules list: own first, switches, what each example reads', () => {
     { amount: 95.88, currency: '$', kzt: 43674.3, merchant: 'SOME SHOP', kind: undefined })
 })
 
+test('seen: an unread notification looked at; never touches a payment', () => {
+  const text = [ad, purchase].map((n) => JSON.stringify(n)).join('\n')
+  const ids = lib.reparseLines(text).map((p) => p.id)
+  const seen = ids.map((id) => JSON.stringify({ time, edit: 'seen', id })).join('\n')
+  const out = lib.reparseLines(text, seen)
+  assert.equal(out.find((p) => p.title === 'Kaspi Гид').seen, true)
+  assert.equal(out.find((p) => p.amount === 2500).seen, undefined, 'a payment is never seen-only')
+  const read = lib.reparseLines(text, seen, undefined, lines({ rule: ignoreAds }))
+  assert.equal(read.find((p) => p.title === 'Kaspi Гид').seen, undefined, 'a rule reads it now')
+  const back = seen + '\n' + JSON.stringify({ time: '2026-12-07T13:00:00+05:00', edit: 'unseen', id: ids[0] })
+  assert.equal(lib.reparseLines(text, back)[0].seen, undefined)
+})
+
 test('reparseLines and captured take the rules', () => {
   const text = [ad, purchase].map((n) => JSON.stringify(n)).join('\n')
   const rules = lines({ rule: ignoreAds })
