@@ -3,25 +3,21 @@
 // (`just reparse` puts it in ~/.local/share/expenses/). Probes and repeated pushes are dropped
 // (parse.js reparseLines, shared with the Expenses apps).
 //   node reparse.mjs [file ...] > out.json      (files given: no corrections applied)
-// Without files: iCloud Drive → Shortcuts → Expenses: every <device>-<year>.json and
-// archive-*.json (what was captured) and every edits-<device>.json (what the apps corrected). Each
-// file has one writer. Lines still in the old layout (Shortcuts/payments.json, manual-*.json) are
-// read too until they are archived.
+// Without files: the Expenses app's iCloud container, Documents: every <device>-<year>[-<id>].json,
+// archive-*.json and kaspi-*.json (what was captured, typed or imported) and every
+// edits-<device>[-<id>].json (what the apps corrected). Each file has one writer.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import lib from './parse.js'
 
-const SHORTCUTS = `${homedir()}/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents`
-const FOLDER = `${SHORTCUTS}/Expenses`
-
-const json = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).sort() : [])
+const FOLDER = `${homedir()}/Library/Mobile Documents/iCloud~com~akim~expenses/Documents`
 
 function files() {
-  const legacy = json(SHORTCUTS).filter((f) => f === 'payments.json' || /^manual-.+\.json$/.test(f))
-    .map((f) => `${SHORTCUTS}/${f}`)
-  const data = json(FOLDER).filter((f) => f !== 'upload.json' && !f.startsWith('edits-')).map((f) => `${FOLDER}/${f}`)
-  const edits = json(FOLDER).filter((f) => f.startsWith('edits-')).map((f) => `${FOLDER}/${f}`)
-  return { data: [...legacy, ...data], edits }
+  const names = existsSync(FOLDER) ? readdirSync(FOLDER).filter((f) => f.endsWith('.json') && f !== 'upload.json').sort() : []
+  return {
+    data: names.filter((f) => !f.startsWith('edits-')).map((f) => `${FOLDER}/${f}`),
+    edits: names.filter((f) => f.startsWith('edits-')).map((f) => `${FOLDER}/${f}`),
+  }
 }
 
 const read = (paths) => paths.map((f) => readFileSync(f, 'utf8')).join('\n')
