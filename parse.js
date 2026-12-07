@@ -1,9 +1,8 @@
 // One payment notification in, one line of payments.json out: the notification as received
 // (time, app, title, body) plus, when a parser knows the push, amount, currency, merchant and
 // category. The parsed fields are derived: reparse.mjs rewrites them from the received ones.
-// This file runs in two places: inside the "Log Payment" shortcut, where build.py pastes it into
-// an HTML page that WebKit renders (so: plain browser JS, no imports, never the text of a
-// closing script tag), and in node for the tests and reparse.mjs.
+// This file runs in two places: in the Expenses apps' JavaScriptCore (so: plain JS, no imports,
+// `module` only when it exists) and in node for the tests and reparse.mjs.
 
 // A person as banks print one: names, then an initial ("Пример П.", "Əсел Тестқызы Т."); not
 // "Зарплата", "В Kaspi Банкомате", "по номеру счета АО …".
@@ -107,10 +106,10 @@ const PARSERS = [
     },
   },
   {
-    // A payment typed in by hand with the "Log Expense" shortcut (cash, transfers, anything that
-    // sends no push): title = what it was, subtitle = the category picked, body = the amount in
-    // tenge as Shortcuts wrote the number ("1500", "1 500,5", "-1500" for a correction). The
-    // picked category wins over the merchant's correction; "other" means none.
+    // A payment typed in by hand (the apps' Add Expense, the Log Expense action; earlier the Log
+    // Expense shortcut): cash, transfers, anything that sends no push. Title = what it was,
+    // subtitle = the category picked, body = the amount in tenge ("1500", "1 500,5", "-1500" for a
+    // correction). The picked category wins over the merchant's correction; "other" means none.
     match: (n) => n.app === 'Manual',
     parse(n) {
       const amount = number(n.body.replace(/[−–]/g, '-'))
@@ -412,7 +411,7 @@ function subscriptions(list, editsText, now = new Date()) {
 }
 
 // Every category in use: the starters, the ones corrections gave (a new category exists only by
-// being given to a payment), and "other". The "Log Expense" menu and the apps' pickers.
+// being given to a payment), and "other". The apps' pickers.
 function categories(editsText) {
   const edits = readEdits(editsText)
   const added = [...new Set([...edits.category.values(), ...edits.merchant.values()])]
