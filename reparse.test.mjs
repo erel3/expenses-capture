@@ -77,7 +77,47 @@ test('a payment correction beats the merchant one, the longer merchant the short
   assert.equal(out[0].category, 'gifts')  // its own, even though older than the merchant's
   assert.equal(out[1].category, 'delivery')
   assert.deepEqual(out[1].edited, ['category'])
-  assert.deepEqual(lib.categories(edits), ['food', 'transport', 'subscriptions', 'delivery', 'gifts', 'other'])
+  assert.deepEqual(lib.categories(edits).map((c) => c.name), ['food', 'transport', 'subscriptions', 'delivery', 'gifts', 'other'])
+})
+
+test('categories: style, rename, merge, delete, order, merchant rule taken away', () => {
+  const lines = [wolt('2026-11-20T10:00:00+05:00', 1000), wolt('2026-11-21T10:00:00+05:00', 2000)]
+  const [a] = reparse(lines)
+  const at = (day, e) => edit({ time: `2026-12-${day}T10:00:00+05:00`, ...e })
+  const base = [at('01', { edit: 'category', merchant: 'WOLT', value: 'food' }), at('01', { edit: 'category', id: a.id, value: 'gifts' })]
+  const run = (...more) => {
+    const edits = [...base, ...more].join('\n')
+    return { out: lib.reparseLines(lines.join('\n'), edits).map((p) => p.category), list: lib.categories(edits) }
+  }
+  // Starters carry their look; a style line restyles one or makes a new one with no payment yet.
+  let r = run(at('02', { edit: 'category-style', name: 'coffee', symbol: 'cup.and.saucer.fill', color: 'brown' }))
+  assert.deepEqual(r.list.find((c) => c.name === 'food'), { name: 'food', symbol: 'fork.knife', color: 'green', merchants: ['WOLT'] })
+  assert.deepEqual(r.list.find((c) => c.name === 'coffee'), { name: 'coffee', symbol: 'cup.and.saucer.fill', color: 'brown' })
+  // Rename: the corrections before it follow; the look moves along.
+  r = run(at('02', { edit: 'category-rename', name: 'food', value: 'eating out' }))
+  assert.deepEqual(r.out, ['gifts', 'eating out'])
+  assert.ok(!r.list.some((c) => c.name === 'food'))
+  assert.equal(r.list.find((c) => c.name === 'eating out').symbol, 'fork.knife')
+  // A correction made after the rename under the old name is a new category.
+  r = run(at('02', { edit: 'category-rename', name: 'food', value: 'eating out' }), at('03', { edit: 'category', id: a.id, value: 'food' }))
+  assert.deepEqual(r.out, ['food', 'eating out'])
+  // Merge: into an existing one, which keeps its own look.
+  r = run(at('02', { edit: 'category-rename', name: 'gifts', value: 'food' }))
+  assert.deepEqual(r.out, ['food', 'food'])
+  assert.equal(r.list.filter((c) => c.name === 'food').length, 1)
+  // Delete: a payment's own category goes, so its merchant's rule speaks again.
+  r = run(at('02', { edit: 'category-delete', name: 'gifts' }))
+  assert.deepEqual(r.out, ['food', 'food'])
+  assert.ok(!r.list.some((c) => c.name === 'gifts'))
+  r = run(at('02', { edit: 'category-delete', name: 'food' }))
+  assert.deepEqual(r.out, ['gifts', ''])
+  // Order, the rest after; "other" always last.
+  r = run(at('02', { edit: 'category-order', value: ['gifts', 'transport'] }))
+  assert.deepEqual(r.list.map((c) => c.name), ['gifts', 'transport', 'food', 'subscriptions', 'other'])
+  // A merchant rule taken away.
+  r = run(at('02', { edit: 'category', merchant: 'WOLT', value: null }))
+  assert.deepEqual(r.out, ['gifts', ''])
+  assert.equal(r.list.find((c) => c.name === 'food').merchants, undefined)
 })
 
 test('the latest correction of a target wins, whichever device wrote it', () => {

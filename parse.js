@@ -13,8 +13,14 @@ const STATEMENT_OPS = ['Поступление со своего счета', '�
 
 // No merchant is named in code: categories come from the apps' corrections ("every WOLT payment:
 // food", parse.js readEdits), so the parser holds bank formats only and can be shared (owner,
-// 2026-12-06). New users start with these and add their own by giving a payment one.
-const STARTER_CATEGORIES = ['food', 'transport', 'subscriptions']
+// 2026-12-06). New users start with these (renamed, restyled or deleted like any other) and add
+// their own by giving a payment one or in the Categories screen. Symbols are SF Symbols, colours
+// the apps' named palette.
+const STARTER_CATEGORIES = [
+  { name: 'food', symbol: 'fork.knife', color: 'green' },
+  { name: 'transport', symbol: 'car.fill', color: 'blue' },
+  { name: 'subscriptions', symbol: 'repeat', color: 'purple' },
+]
 
 // "3 080" or "100 000,00" (spaces may be NBSP / narrow NBSP) -> 3080, 100000
 function number(s) {
@@ -568,7 +574,8 @@ function pushId(n) {
 // starts with it, up to a word's end ("GLOVO" covers "GLOVO GLOVO ALSQ11URK", an order code each
 // time; "SMALL" not "SMALLWORLD"); the longest that fits wins, so "WOLT.COM" beats "WOLT".
 function readEdits(text) {
-  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), seen: new Map(), deleted: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
+  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), seen: new Map(), deleted: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map(),
+    styles: new Map(STARTER_CATEGORIES.map((c) => [c.name, { ...c }])), order: null }
   const lines = []
   for (const line of String(text || '').split('\n')) {
     if (!line.trim()) continue
@@ -583,7 +590,33 @@ function readEdits(text) {
   lines.sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0))
   for (const e of lines) {
     if (e.edit === 'category' && e.id) edits.category.set(e.id, String(e.value ?? ''))
+    // A merchant rule with "value": null is taken away (the Categories screen).
+    else if (e.edit === 'category' && e.merchant && e.value === null) edits.merchant.delete(String(e.merchant).toUpperCase())
     else if (e.edit === 'category' && e.merchant) edits.merchant.set(String(e.merchant).toUpperCase(), String(e.value ?? ''))
+    // The category list itself, in the same time order, so a rename or delete changes only the
+    // corrections made before it (a category made again later under the old name is a new one):
+    //   {"edit": "category-style", "name", "symbol", "color"}: made, or given a look
+    //   {"edit": "category-rename", "name": A, "value": B}: A becomes B; into an existing B, a merge
+    //   {"edit": "category-delete", "name"}: gone; its payments fall back to their merchant's rule,
+    //     or none
+    //   {"edit": "category-order", "value": [names]}: the pickers' and the screen's order
+    else if (e.edit === 'category-style' && e.name) {
+      const name = String(e.name)
+      edits.styles.set(name, { ...edits.styles.get(name), name, ...(e.symbol ? { symbol: String(e.symbol) } : {}), ...(e.color ? { color: String(e.color) } : {}) })
+    } else if (e.edit === 'category-rename' && e.name && e.value && e.name !== e.value) {
+      const from = String(e.name)
+      const to = String(e.value)
+      for (const map of [edits.category, edits.merchant]) for (const [k, v] of map) if (v === from) map.set(k, to)
+      const style = edits.styles.get(from)
+      edits.styles.delete(from)
+      if (style || edits.styles.has(to)) edits.styles.set(to, { ...style, ...edits.styles.get(to), name: to })
+      if (edits.order) edits.order = edits.order.map((n) => (n === from ? to : n))
+    } else if (e.edit === 'category-delete' && e.name) {
+      const name = String(e.name)
+      edits.category.forEach((v, k) => v === name && edits.category.delete(k))
+      edits.merchant.forEach((v, k) => v === name && edits.merchant.delete(k))
+      edits.styles.delete(name)
+    } else if (e.edit === 'category-order' && Array.isArray(e.value)) edits.order = e.value.map(String)
     else if (e.edit === 'amount' && e.id && Number.isFinite(Number(e.value))) edits.amount.set(e.id, Number(e.value))
     else if ((e.edit === 'hide' || e.edit === 'unhide') && e.id) edits.hidden.set(e.id, e.edit === 'hide')
     // {"edit": "seen", "id"}: a notification no rule reads (an ad), looked at, nothing to do.
@@ -749,14 +782,27 @@ function subscriptions(list, editsText, now = new Date()) {
   return out.sort((a, b) => Number(Boolean(a.stopped)) - Number(Boolean(b.stopped)) || a.next.localeCompare(b.next))
 }
 
-// Every category in use: the starters, the ones corrections gave (a new category exists only by
-// being given to a payment), and "other". The apps' pickers.
+// Every category: the made ones (starters included, unless renamed or deleted), the ones
+// corrections gave, in the owner's order (the rest after, by name), then "other". Each with its
+// symbol and colour when it has them, and the merchant rules that give it. The apps' pickers and
+// the Categories screen.
 function categories(editsText) {
   const edits = readEdits(editsText)
-  const added = [...new Set([...edits.category.values(), ...edits.merchant.values()])]
-    .filter((c) => c && c !== 'other' && !STARTER_CATEGORIES.includes(c))
-    .sort()
-  return [...STARTER_CATEGORIES, ...added, 'other']
+  const names = [...new Set([...edits.styles.keys(), ...[...edits.category.values(), ...edits.merchant.values()].sort()])]
+    .filter((c) => c && c !== 'other')
+  const order = edits.order || []
+  const at = (n) => (order.includes(n) ? order.indexOf(n) : order.length)
+  const sorted = names.map((n, i) => [n, i]).sort((a, b) => at(a[0]) - at(b[0]) || a[1] - b[1]).map(([n]) => n)
+  const merchants = (name) => [...edits.merchant].filter(([, v]) => v === name).map(([k]) => k).sort()
+  return [...sorted, 'other'].map((name) => {
+    const style = edits.styles.get(name) || {}
+    const out = { name }
+    if (style.symbol) out.symbol = style.symbol
+    if (style.color) out.color = style.color
+    const rules = merchants(name)
+    if (rules.length) out.merchants = rules
+    return out
+  })
 }
 
 // Every data file's text joined (JSON Lines) -> parsed pushes, oldest first: probes and repeated
