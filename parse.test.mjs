@@ -107,9 +107,9 @@ test('freedom debit becomes a payment', () => {
   })
 })
 
-test('freedom cashback is kept as received', () => {
+test('freedom cashback is kept as received, marked ignored (not money)', () => {
   const n = { time, app: 'Freedom', title: 'Кешбэк за покупку', body: '+1 658,6 ₸\nARBUZ' }
-  assert.deepEqual(parse(n), n)
+  assert.deepEqual(parse(n), { ...n, kind: 'ignore' })
 })
 
 test('freedom refund is a negative amount', () => {
@@ -124,9 +124,9 @@ test('freedom refund is a negative amount', () => {
   assert.equal(r.category, '')
 })
 
-test('freedom cashback cancel is kept as received', () => {
+test('freedom cashback cancel is kept as received, marked ignored (not money)', () => {
   const n = { time, app: 'Freedom', title: 'Отмена кешбэка', body: 'ARBUZ\n—58,8 ₸' }
-  assert.deepEqual(parse(n), n)
+  assert.deepEqual(parse(n), { ...n, kind: 'ignore' })
 })
 
 test('freedom debit with an unknown title has no merchant', () => {

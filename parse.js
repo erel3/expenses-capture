@@ -21,90 +21,200 @@ function number(s) {
   return Number(s.replace(/\s/g, '').replace(',', '.'))
 }
 
-// Each parser returns {amount, currency, merchant} for a purchase or a refund, or null for any
-// other push (transfers, top-ups, cashback, ads): those are kept as received, with no parsed
-// fields. amount is what the payment cost: positive for a purchase, negative for a refund, so a
-// sum of amounts in one currency is what was spent. kzt is the amount in tenge: the amount
-// itself for a tenge payment, the bank's own conversion when it prints one, absent otherwise;
-// sum(kzt) is what was spent across currencies.
-const PARSERS = [
-  {
-    // Kaspi Gold: "Покупка: 3 080 ₸\nYANDEX.GO\nДоступно: 100 000,00 ₸", a refund
-    // "Отмена покупки: 204,50 ₸\nWOLT.COM\nДоступно: …", a foreign one
-    // "Покупка: 95,88 $ (43 674,30 ₸)\nFACEIT\nДоступно: …" (tenge in brackets).
-    // Not a statement row: those have their own parser below ("Kaspi statement" matched here once).
-    match: (n) => n.app !== 'Kaspi statement' && (/kaspi/i.test(n.app) || /kaspi/i.test(n.title)),
-    parse(n) {
-      // Money in, "Пополнение: 5 000 ₸\nПример П.": from a person a payback (refund), else (salary,
-      // another bank) listed greyed, as in statements.
-      const topUp = n.body.match(/^Пополнение:\s*([\d\s]+(?:,\d+)?)\s*(\S+)\n(.+)/)
-      if (topUp) {
-        const from = topUp[3].trim()
-        const value = number(topUp[1])
-        return PERSON.test(from)
-          ? { amount: -value, currency: topUp[2], merchant: from, category: 'transfers', payback: true }
-          : { amount: value, currency: topUp[2], kzt: value, merchant: from, kind: 'income' }
-      }
-      const m = n.body.match(
-        /(Покупка|Отмена покупки):\s*([\d\s]+(?:,\d+)?)\s*(\S+)(?:\s*\(([\d\s]+(?:,\d+)?)\s*₸\))?/,
-      )
-      if (!m) return null
-      const sign = m[1] === 'Покупка' ? 1 : -1
-      // The merchant is the line after "Покупка: …", wherever that line is: Kaspi sometimes puts a
-      // heading first ("Банк продавца обрабатывает вашу покупку\nПокупка: 10 400 ₸\nQULPYNAI", seen
-      // 2026-11-26, read as the merchant "Покупка: 10 400 ₸").
-      const lines = n.body.split(/\r?\n/)
-      const at = lines.findIndex((l) => /^(Покупка|Отмена покупки):/.test(l.trim()))
-      const merchant = (lines[at + 1] || '').trim()
-      const hit = { amount: sign * number(m[2]), currency: m[3], merchant }
-      return m[4] ? { ...hit, kzt: sign * number(m[4]) } : hit
-    },
-  },
-  {
-    // Freedom: title "Списана сумма за заказ Arbuz.kz", body "-16 586 ₸\nДоступно 1 000,00 ₸\n
-    // Списано с Deposit Card **0000". A debit starts the body with a minus. A refund is titled
-    // "Возврат денег за заказ Arbuz.kz" with "+588 ₸"; cashback ("Кешбэк за покупку", "+1 658,6 ₸")
-    // is a plus too, so a plus counts only under a "Возврат" title. The merchant is what follows
-    // "за [заказ]" in the title, or the rest of a "Покупка Aws emea" / "Перевод Пример П." title (seen
-    // 2026-12-02); a "Перевод" is a transfer, as in Kaspi statements.
-    match: (n) => /freedom/i.test(n.app),
-    parse(n) {
-      const m = n.body.match(/^\s*([-−+])\s*([\d\s]+(?:,\d+)?)\s*(\S+)/)
-      if (!m) return null
-      // "Перевод между своими счетами", "+20 485,35 ₸" (seen 2026-12-04): a move between own
-      // accounts, listed greyed, never counted; named like the statement's own moves.
-      if (/своими счетами/.test(n.title)) {
-        const value = number(m[2])
-        const into = m[1] === '+'
-        return { amount: value, currency: m[3], kzt: value, merchant: n.title.trim(), kind: 'own',
-          operation: into ? 'Поступление со своего счета' : 'Перевод на свой счет' }
-      }
-      const refund = m[1] === '+'
-      if (refund && !/^\s*Возврат/.test(n.title)) return null
+// Bank notifications are read by rules: data, not code, so a user can see them, switch one off and
+// (later) teach their own from a real notification. First matching rule wins; a notification no
+// rule matches is kept as received, with no parsed fields ("not used" in the apps' Raw list), so a
+// format nobody has seen yet is never hidden.
+//   app       part of the notification's app name, case-insensitive
+//   when      title / body: starts | contains | line (a line starts with it); a list means any;
+//             every condition given must hold
+//   amount    { after: word } the number after the word, { start: true } the body's first number
+//             (a sign allowed); { regex } with named groups amount, currency, merchant
+//   local     'brackets': "95,88 $ (43 674,30 ₸)", the bank's own tenge
+//   merchant  { lineAfter: word } the line after the one starting with it, { titleAfter: [words] }
+//             what follows the first word found in the title, { title: true } the whole title
+//   kind      payment | refund (negative) | transfer (to someone: transfers) | money-in (from a
+//             person a payback, else income: greyed) | own (between own accounts: greyed) |
+//             ignore (kept, not money) | dont-save (never written: security codes)
+//   example   a made-up notification in the bank's real format, read by rules.test.mjs
+// amount is what the payment cost: positive for a purchase, negative for a refund, so a sum of
+// amounts in one currency is what was spent. kzt is the amount in tenge: the amount itself for a
+// tenge payment, the bank's own conversion when it prints one, absent otherwise.
+const BUILT_IN_RULES = [
+  // Kaspi Gold. A payment's confirmation code: the code never reaches storage.
+  { id: 'kaspi-code', app: 'Kaspi', kind: 'dont-save', when: { body: { starts: 'Вы совершаете платеж', contains: 'Код:' } },
+    example: { title: 'Kaspi Gold', body: 'Вы совершаете платеж в SHOP 1 500 ₸\nКод: 000000' } },
+  // Money in, "Пополнение: 5 000 ₸\nПример П.": from a person a payback (refund), else (salary,
+  // another bank) listed greyed, as in statements.
+  { id: 'kaspi-money-in', app: 'Kaspi', kind: 'money-in', when: { body: { starts: 'Пополнение:' } },
+    amount: { after: 'Пополнение:' }, merchant: { lineAfter: 'Пополнение:' },
+    example: { title: 'Kaspi Gold', body: 'Пополнение: 5 000 ₸\nПример П.\nДоступно: 1 ₸' } },
+  // "Покупка: 3 080 ₸\nYANDEX.GO\nДоступно: 100 000,00 ₸", a foreign one "Покупка: 95,88 $ (43 674,30
+  // ₸)\nFACEIT". The merchant is the line after "Покупка: …", wherever that line is: Kaspi sometimes
+  // puts a heading first ("Банк продавца обрабатывает вашу покупку\nПокупка: 10 400 ₸\nQULPYNAI").
+  { id: 'kaspi-purchase', app: 'Kaspi', kind: 'payment', when: { body: { line: 'Покупка:' } },
+    amount: { after: 'Покупка:' }, local: 'brackets', merchant: { lineAfter: 'Покупка:' },
+    example: { title: 'Kaspi Gold', body: 'Покупка: 95,88 $ (43 674,30 ₸)\nSOME SHOP\nДоступно: 1 ₸' } },
+  { id: 'kaspi-refund', app: 'Kaspi', kind: 'refund', when: { body: { line: 'Отмена покупки:' } },
+    amount: { after: 'Отмена покупки:' }, local: 'brackets', merchant: { lineAfter: 'Отмена покупки:' },
+    example: { title: 'Kaspi Gold', body: 'Отмена покупки: 204,50 ₸\nWOLT.COM\nДоступно: 1 ₸' } },
+  // Interest on a Kaspi Deposit: money in, greyed.
+  { id: 'kaspi-deposit-interest', app: 'Kaspi', kind: 'money-in', when: { title: { starts: 'Депозиты' }, body: { contains: 'Проценты' } },
+    amount: { after: '+' }, merchant: { title: true },
+    example: { title: 'Депозиты', body: 'Kaspi Депозит D-000\nПроценты за ноябрь:\n+1 234,56 ₸\nНа Депозите: 1 ₸' } },
+  // Not money: limits, declined payments, bonuses, shop orders, restaurant and remote bills paid
+  // (no amount in the notification; the statement lists the payment), government notices.
+  { id: 'kaspi-limits', app: 'Kaspi', kind: 'ignore',
+    when: { body: { starts: ['Вы изменили лимит', 'Превышен лимит', 'Ограничения сняты', 'Ваша покупка отклонена'] } },
+    example: { title: 'Kaspi Gold', body: 'Ваша покупка отклонена системой безопасности Kaspi.kz' } },
+  { id: 'kaspi-notices', app: 'Kaspi', kind: 'ignore',
+    when: { title: { starts: ['Kaspi Бонус', 'Магазин на Kaspi.kz', 'Kaspi Рестораны', 'Удаленная оплата', 'Госуслуги'] } },
+    example: { title: 'Kaspi Рестораны', body: 'Ваш счет Кафе оплачен' } },
+
+  // Freedom. "Перевод между своими счетами", "+20 485,35 ₸": a move between own accounts, greyed,
+  // named like the statement's own moves.
+  { id: 'freedom-own', app: 'Freedom', kind: 'own', when: { title: { contains: 'своими счетами' } },
+    amount: { start: true }, merchant: { title: true },
+    example: { title: 'Перевод между своими счетами', body: '+20 485,35 ₸\nДоступно 1 ₸\nПополнено Deposit Card **0000' } },
+  // "Пополнение с карты другого банка", "+5 000 ₸": the owner's own money from another bank (every
+  // one seen matched a Kaspi transfer to the own card, 2026-11-23..12-02).
+  { id: 'freedom-top-up', app: 'Freedom', kind: 'own', when: { title: { starts: 'Пополнение с карты другого банка' }, body: { starts: '+' } },
+    amount: { start: true }, merchant: { title: true },
+    example: { title: 'Пополнение с карты другого банка', body: '+5 000 ₸\nДоступно 1 ₸\nПополнено Deposit Card **0000' } },
+  { id: 'freedom-deposit-interest', app: 'Freedom', kind: 'money-in', when: { title: { starts: 'Вознаграждение по депозиту' } },
+    amount: { start: true }, merchant: { title: true },
+    example: { title: 'Вознаграждение по депозиту Deposit Card', body: '+1,23 ₸\nПроценты за 01.11 - 30.11\nПополнено KZ00000' } },
+  // A refund is titled "Возврат денег за заказ Arbuz.kz" with "+588 ₸"; cashback is a plus too, so a
+  // plus counts only under a "Возврат" title.
+  { id: 'freedom-refund', app: 'Freedom', kind: 'refund', when: { title: { starts: 'Возврат' }, body: { starts: '+' } },
+    amount: { start: true }, merchant: { titleAfter: ['за заказ', 'за', 'Покупка', 'Перевод'] },
+    example: { title: 'Возврат денег за заказ Arbuz.kz', body: '+588 ₸\nARBUZ\nДоступно 1 KZT\nПополнено Deposit Card **0000' } },
+  // A debit starts the body with a minus: title "Списана сумма за заказ Arbuz.kz", "Покупка Aws
+  // emea" (the merchant follows "за [заказ]", or the rest of the title), "Перевод Пример П." (a
+  // transfer, as in Kaspi statements).
+  { id: 'freedom-transfer', app: 'Freedom', kind: 'transfer', when: { title: { starts: 'Перевод ' }, body: { starts: ['-', '−'] } },
+    amount: { start: true }, merchant: { titleAfter: ['Перевод'] },
+    example: { title: 'Перевод Пример П.', body: '-10 000 ₸\nДоступно 1 ₸\nСписано с Deposit Card **0000' } },
+  { id: 'freedom-payment', app: 'Freedom', kind: 'payment', when: { body: { starts: ['-', '−'] } },
+    amount: { start: true }, merchant: { titleAfter: ['за заказ', 'за', 'Покупка', 'Перевод'] },
+    example: { title: 'Списана сумма за заказ Arbuz.kz', body: '-16 586 ₸\nДоступно 1 ₸\nСписано с Deposit Card **0000' } },
+  // Not money: cashback (not tracked), failed payments, orders and deliveries, a transfer's
+  // delivery note ("Перевод поступил!", sent with the debit itself), a card added to a merchant.
+  { id: 'freedom-cashback', app: 'Freedom', kind: 'ignore',
+    when: { title: { starts: ['Кешбэк', 'Отмена кешбэка', 'Зафиксировали рекорд по кешбэкам', 'Ваш уровень'] } },
+    example: { title: 'Кешбэк за покупку', body: '+165,8 ₸\nARBUZ' } },
+  { id: 'freedom-notices', app: 'Freedom', kind: 'ignore',
+    when: { title: { starts: ['Ошибка оплаты', 'Заказ ', 'Изменения в заказе', 'Отслеживайте заказ', 'Оцените нас'] } },
+    example: { title: 'Заказ оформлен', body: 'Ваш заказ №0000000 оплачен и будет доставлен в течение 40 минут.' } },
+  { id: 'freedom-transfer-delivered', app: 'Freedom', kind: 'ignore', when: { body: { contains: 'Перевод поступил' } },
+    example: { title: 'Перевод Пример П.', body: '10 000 ₸\nПеревод поступил! 😋' } },
+  { id: 'freedom-card-added', app: 'Freedom', kind: 'ignore', when: { body: { contains: 'успешно добавлена' } },
+    example: { title: 'Freedom', body: 'Ваша карта 0000***0000 успешно добавлена в SHOP, US' } },
+
+  // Halyk, money in (English app): "You received a transfer: 5 000 ₸. Пример Примерович П..: note"
+  // (the sender's initial dot, then one more before the note). Halyk payments stay raw until one
+  // is captured.
+  { id: 'halyk-money-in', app: 'Halyk', kind: 'money-in', when: { body: { starts: 'You received a transfer:' } },
+    amount: { regex: '^You received a transfer:\\s*(?<amount>[\\d\\s]+(?:[.,]\\d+)?)\\s*(?<currency>\\S+?)\\.\\s+(?<merchant>[^:]+?)\\.*(?::\\s*[\\s\\S]*)?$' },
+    example: { title: '', body: 'You received a transfer: 5 000 ₸. Пример Примерович П..: note' } },
+]
+
+const anyOf = (v) => (Array.isArray(v) ? v : [v])
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+// Whether text meets a `when` part: every test given holds, a list meaning any of its words.
+function meets(text, test) {
+  if (!test) return true
+  const lines = text.split(/\r?\n/).map((l) => l.trim())
+  return (!test.starts || anyOf(test.starts).some((w) => text.trimStart().startsWith(w)))
+    && (!test.contains || anyOf(test.contains).some((w) => text.includes(w)))
+    && (!test.line || anyOf(test.line).some((w) => lines.some((l) => l.startsWith(w))))
+}
+
+function ruleMatches(rule, n) {
+  return n.app.toLowerCase().includes(rule.app.toLowerCase())
+    && meets(n.title, rule.when && rule.when.title) && meets(n.body, rule.when && rule.when.body)
+}
+
+// The number banks print: "3 080", "100 000,00", "-16 586" (spaces may be NBSP), then the currency.
+const AMOUNT = '([-−+]?)\\s*(\\d[\\d\\s]*(?:,\\d+)?)\\s*(\\S+)(?:\\s*\\((\\d[\\d\\s]*(?:,\\d+)?)\\s*₸\\))?'
+
+// {sign, value, currency, local} as the rule's `amount` finds it, or null.
+function readAmount(rule, n) {
+  const spec = rule.amount
+  if (spec.regex) {
+    const g = (n.body.match(new RegExp(spec.regex)) || {}).groups
+    return g ? { sign: '', value: number(g.amount), currency: g.currency, merchant: g.merchant } : null
+  }
+  const m = spec.start
+    ? n.body.match(new RegExp(`^\\s*${AMOUNT}`))
+    : n.body.match(new RegExp(`${escape(spec.after)}\\s*${AMOUNT}`))
+  if (!m) return null
+  return { sign: m[1], value: number(m[2]), currency: m[3], local: rule.local === 'brackets' && m[4] ? number(m[4]) : undefined }
+}
+
+function readMerchant(rule, n, read) {
+  const spec = rule.merchant || {}
+  if (read.merchant !== undefined) return read.merchant.trim()
+  if (spec.title) return n.title.trim()
+  if (spec.lineAfter) {
+    const lines = n.body.split(/\r?\n/)
+    const at = lines.findIndex((l) => l.trim().startsWith(spec.lineAfter))
+    return (lines[at + 1] || '').trim()
+  }
+  if (spec.titleAfter) {
+    for (const word of spec.titleAfter) {
       // (?:^|\s), not \b: JS word boundaries are ASCII only and never match before "за".
-      const named = n.title.match(/(?:^|\s)за\s+(?:заказ\s+)?(.+)$/) || n.title.match(/^(?:Покупка|Перевод)\s+(.+)$/)
-      const merchant = ((named || [])[1] || '').trim()
-      const hit = { amount: (refund ? -1 : 1) * number(m[2]), currency: m[3], merchant }
-      return /^Перевод\s/.test(n.title) ? { ...hit, category: 'transfers', transfer: true } : hit
-    },
-  },
-  {
-    // Halyk, money in (English app, seen 2026-12-03): "You received a transfer: 5 000 ₸. Пример
-    // Примерович П..: note" (the sender's initial dot, then one more before the note). From a
-    // person a payback (refund), as with Kaspi; from anyone else money in, greyed. Halyk payments
-    // stay raw until one is captured.
-    match: (n) => /halyk/i.test(n.app),
-    parse(n) {
-      const m = n.body.match(/^You received a transfer:\s*([\d\s]+(?:[.,]\d+)?)\s*(\S+?)\.\s+([^:]+?)\.*(?::\s*([\s\S]*))?$/)
-      if (!m) return null
-      const name = m[3].trim()
-      const from = /\s\p{L}$/u.test(name) ? `${name}.` : name
-      const value = number(m[1])
+      const m = n.title.match(new RegExp(`(?:^|\\s)${word.split(' ').map(escape).join('\\s+')}\\s+(.+)$`))
+      if (m) return m[1].trim()
+    }
+  }
+  return ''
+}
+
+// What a matching rule reads from a notification: the parsed fields, or null (nothing to read).
+function applyRule(rule, n) {
+  if (rule.kind === 'ignore') return { kind: 'ignore' }
+  const read = readAmount(rule, n)
+  if (!read) return null
+  const merchant = readMerchant(rule, n, read)
+  const { value, currency } = read
+  switch (rule.kind) {
+    case 'money-in': {
+      // A sender ending in a lone initial gets its dot back ("Пример П..: note" read "Пример П").
+      const from = /\s\p{L}$/u.test(merchant) ? `${merchant}.` : merchant
       return PERSON.test(from)
-        ? { amount: -value, currency: m[2], kzt: -value, merchant: from, category: 'transfers', payback: true }
-        : { amount: value, currency: m[2], kzt: value, merchant: from, kind: 'income' }
-    },
-  },
+        ? { amount: -value, currency, merchant: from, category: 'transfers', payback: true }
+        : { amount: value, currency, kzt: value, merchant: from, kind: 'income' }
+    }
+    case 'own':
+      return { amount: value, currency, kzt: value, merchant, kind: 'own',
+        operation: read.sign === '+' ? 'Поступление со своего счета' : 'Перевод на свой счет' }
+    case 'refund':
+    case 'payment':
+    case 'transfer': {
+      const sign = rule.kind === 'refund' ? -1 : 1
+      const hit = { amount: sign * value, currency, merchant }
+      if (read.local !== undefined) hit.kzt = sign * read.local
+      return rule.kind === 'transfer' ? { ...hit, category: 'transfers', transfer: true } : hit
+    }
+  }
+  return null
+}
+
+// The rule that reads a notification: the first that matches, or none.
+const ruleFor = (n) => BUILT_IN_RULES.find((r) => ruleMatches(r, n))
+
+// Whether a captured notification may be written at all (Log Payment asks before writing).
+function shouldSave(n) {
+  const note = { app: String(n.app || ''), title: String(n.title || ''), body: String(n.body || '') }
+  const rule = ruleFor(note)
+  return !rule || rule.kind !== 'dont-save'
+}
+
+// Lines no bank rule reads: typed entries and statement rows. Each parser returns the parsed
+// fields, or null for a line it cannot read.
+const PARSERS = [
   {
     // A payment typed in by hand (the apps' Add Expense, the Log Expense action; earlier the Log
     // Expense shortcut): cash, transfers, anything that sends no push. Title = what it was,
@@ -191,8 +301,9 @@ function parse(n, now = new Date()) {
   // Capturing every push matters more than parsing it: a parser that throws on a format nobody
   // has seen yet must not cost the line, so the push is kept with the error instead.
   try {
-    const parser = PARSERS.find((p) => p.match(note))
-    const hit = parser ? parser.parse(note) : null
+    const rule = note.app === 'Manual' || note.app === 'Kaspi statement' ? undefined : ruleFor(note)
+    const parser = rule ? undefined : PARSERS.find((p) => p.match(note))
+    const hit = rule ? applyRule(rule, note) : parser ? parser.parse(note) : null
     if (!hit) return note
     // Money in, a move between own accounts: understood, listed greyed, never counted.
     if (hit.amount === undefined || hit.kind) return { ...note, ...hit }
@@ -443,6 +554,9 @@ function readLines(text) {
     // A hand run of a shortcut appends one probe line (it asks the write permission once); it is
     // no payment.
     if (!n || typeof n !== 'object' || n.probe) continue
+    // A security code saved before its Don't save rule existed: read by no one (the purge that
+    // removes it from the file is to come).
+    if (n.app && !shouldSave(n)) continue
     // A statement file's first line: the days it covers, not a push.
     if (n.statement && !n.app) {
       statements.push(n)
@@ -779,4 +893,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, BUILT_IN_RULES, PARSERS }
