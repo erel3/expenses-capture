@@ -120,6 +120,16 @@ test('categories: style, rename, merge, delete, order, merchant rule taken away'
   assert.equal(r.list.find((c) => c.name === 'food').merchants, undefined)
 })
 
+test('the base currency: the last correction, tenge without one', () => {
+  assert.equal(lib.baseCurrency(''), 'KZT')
+  const edits = [
+    edit({ time: '2026-12-02T10:00:00+05:00', edit: 'base-currency', value: 'EUR' }),
+    edit({ time: '2026-12-01T10:00:00+05:00', edit: 'base-currency', value: 'USD' }),
+    edit({ time: '2026-12-03T10:00:00+05:00', edit: 'base-currency', value: 'dollars' }),
+  ].join('\n')
+  assert.equal(lib.baseCurrency(edits), 'EUR')
+})
+
 test('the latest correction of a target wins, whichever device wrote it', () => {
   const [a] = reparse([wolt('2026-11-20T10:00:00+05:00', 1000)])
   const mac = edit({ time: '2026-11-22T10:00:00+05:00', edit: 'hide', id: a.id })

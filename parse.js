@@ -575,7 +575,7 @@ function pushId(n) {
 // time; "SMALL" not "SMALLWORLD"); the longest that fits wins, so "WOLT.COM" beats "WOLT".
 function readEdits(text) {
   const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), seen: new Map(), deleted: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map(),
-    styles: new Map(STARTER_CATEGORIES.map((c) => [c.name, { ...c }])), order: null }
+    styles: new Map(STARTER_CATEGORIES.map((c) => [c.name, { ...c }])), order: null, base: 'KZT' }
   const lines = []
   for (const line of String(text || '').split('\n')) {
     if (!line.trim()) continue
@@ -617,6 +617,9 @@ function readEdits(text) {
       edits.merchant.forEach((v, k) => v === name && edits.merchant.delete(k))
       edits.styles.delete(name)
     } else if (e.edit === 'category-order' && Array.isArray(e.value)) edits.order = e.value.map(String)
+    // {"edit": "base-currency", "value": "USD"}: what the apps show totals in. parse.js keeps
+    // every amount in tenge (`kzt`); the apps convert.
+    else if (e.edit === 'base-currency' && /^[A-Z]{3}$/.test(String(e.value))) edits.base = String(e.value)
     else if (e.edit === 'amount' && e.id && Number.isFinite(Number(e.value))) edits.amount.set(e.id, Number(e.value))
     else if ((e.edit === 'hide' || e.edit === 'unhide') && e.id) edits.hidden.set(e.id, e.edit === 'hide')
     // {"edit": "seen", "id"}: a notification no rule reads (an ad), looked at, nothing to do.
@@ -803,6 +806,11 @@ function categories(editsText) {
     if (rules.length) out.merchants = rules
     return out
   })
+}
+
+// The currency the apps show totals in: the last base-currency correction, else tenge.
+function baseCurrency(editsText) {
+  return readEdits(editsText).base
 }
 
 // Every data file's text joined (JSON Lines) -> parsed pushes, oldest first: probes and repeated
@@ -1258,4 +1266,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, anonymizeStatement, purge, BUILT_IN_RULES, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, anonymizeStatement, purge, baseCurrency, BUILT_IN_RULES, PARSERS }
