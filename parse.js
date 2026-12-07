@@ -250,11 +250,17 @@ function readRules(text) {
 }
 
 // The rules in force: own rules first (a user's rule beats a built-in one), then the built-ins,
-// each unless switched off.
+// each unless switched off. An own Ignore or Don't save rule is `guarded`: it never takes a
+// notification a built-in money rule matches, switched on or off (owner 2026-12-07: an Ignore made
+// from a "Kaspi Gold" reaction must never take the Kaspi Gold purchases out of spending).
 function activeRules(rulesText) {
   const { own, off } = readRules(rulesText)
-  return [...own, ...BUILT_IN_RULES].filter((r) => !off.has(r.id))
+  const guard = (r) => (MONEY.includes(r.kind) ? r : { ...r, guarded: true })
+  return [...own.map(guard), ...BUILT_IN_RULES].filter((r) => !off.has(r.id))
 }
+
+const BUILT_IN_MONEY = BUILT_IN_RULES.filter((r) => MONEY.includes(r.kind))
+const isMoneyNote = (n) => BUILT_IN_MONEY.some((r) => ruleMatches(r, n))
 
 // Every rule, for the apps' rules screen: own first, each with whether it is on, and what it reads
 // from its example.
@@ -275,8 +281,102 @@ function ruleList(rulesText) {
     })
 }
 
+// Teaching a rule from one notification (the apps' "What is this?"). The amounts a notification
+// holds, each with where it starts in the body, for the owner to pick one.
+const CURRENCY = /^(₸|\$|€|₽|£|KZT|USD|EUR|RUB|GBP|тг|тенге)/i
+function amountsIn(n) {
+  const body = String(n.body || '')
+  const out = []
+  for (const m of body.matchAll(new RegExp(AMOUNT, 'g'))) {
+    if (!CURRENCY.test(m[3])) continue
+    out.push({ at: m.index, text: m[0].trim(), value: number(m[2]), currency: m[3].match(CURRENCY)[1] })
+  }
+  return out
+}
+
+// The words before the first digit, trimmed: what stays the same from one notification of a
+// kind to the next (amounts, balances, card digits and order numbers change).
+const stem = (text) => String(text || '').split(/\d/)[0].trim()
+
+// A rule from one notification: `kind`, and for money which amount (`picks.amount`, its `at` from
+// amountsIn) and where the merchant is (`picks.merchant`: 'title', or a body line number).
+// Tests come from text before the amount (its line's start) and the title's stem; never digits,
+// never the merchant itself. Null when nothing stable is left to recognise the notification by.
+function suggestRule(n, kind, picks = {}) {
+  const note = { app: String(n.app || ''), title: String(n.title || ''), body: String(n.body || '') }
+  const rule = { id: picks.id || 'own-new', app: note.app, kind }
+  const lines = note.body.split(/\r?\n/)
+  const title = stem(note.title)
+  if (!MONEY.includes(kind)) {
+    // Not money: the title as it starts (ads keep their title), else the body's first line. Never
+    // a title payments share ("Kaspi Gold"): the rule would cover every notification under it.
+    const shared = BUILT_IN_MONEY.some((r) => r.example && stem(r.example.title) === title
+      && note.app.toLowerCase().includes(r.app.toLowerCase()))
+    if (title.length >= 3 && !shared) rule.when = { title: { starts: title } }
+    else if (stem(lines[0]).length >= 3) rule.when = { body: { starts: stem(lines[0]) } }
+    else return null
+    return rule
+  }
+  const amount = amountsIn(note).find((a) => a.at === picks.amount) || amountsIn(note)[0]
+  if (!amount) return null
+  const lineStart = note.body.lastIndexOf('\n', amount.at - 1) + 1
+  const before = note.body.slice(lineStart, amount.at).replace(/[-−+]\s*$/, '').trim()
+  if (before) {
+    rule.when = { body: { line: before } }
+    rule.amount = { after: before }
+  } else {
+    rule.amount = { start: true }
+    if (lineStart !== 0) return null // an amount alone on a later line: nothing to find it by
+  }
+  if (title.length >= 3) rule.when = { ...rule.when, title: { starts: title } }
+  if (!rule.when) return null
+  rule.local = 'brackets'
+  const at = picks.merchant
+  if (at === 'title') rule.merchant = { title: true }
+  else if (Number.isInteger(at) && at > 0 && stem(lines[at - 1])) rule.merchant = { lineAfter: stem(lines[at - 1]) }
+  else rule.merchant = { title: true }
+  return rule
+}
+
+// What a rule would do to everything captured: the notifications it would read (with what it reads
+// from each), and the spending before and after, in all and by month.
+function previewRule(text, editsText, rulesText, rule) {
+  const later = JSON.stringify({ time: '9999-12-31T00:00:00Z', rule })
+  const withRule = String(rulesText || '') + '\n' + later
+  const rules = activeRules(withRule)
+  const taken = []
+  for (const n of captured(text, rulesText)) {
+    if (n.app === 'Manual' || n.app === 'Kaspi statement' || !ruleMatches(rule, n)) continue
+    if (ruleFor(n, rules) !== rules.find((r) => r.id === rule.id)) continue
+    const p = parse(n, undefined, rules)
+    taken.push({ id: n.id, time: n.time, title: n.title, body: n.body, amount: p.amount, kzt: p.kzt, merchant: p.merchant, kind: p.kind, error: p.error })
+  }
+  const counted = (list) => list.filter((p) => p.amount !== undefined && !p.kind && !p.hidden && !p.error)
+  const byMonth = (list) => {
+    const out = new Map()
+    for (const p of counted(list)) {
+      const month = String(p.time).slice(0, 7)
+      const m = out.get(month) || { kzt: 0, count: 0 }
+      m.kzt += p.kzt || 0
+      m.count += 1
+      out.set(month, m)
+    }
+    return out
+  }
+  const before = byMonth(reparseLines(text, editsText, undefined, rulesText))
+  const after = byMonth(reparseLines(text, editsText, undefined, withRule))
+  const months = [...new Set([...before.keys(), ...after.keys()])].sort().reverse()
+    .map((month) => {
+      const b = before.get(month) || { kzt: 0, count: 0 }
+      const a = after.get(month) || { kzt: 0, count: 0 }
+      return { month, kzt: Math.round((a.kzt - b.kzt) * 100) / 100, count: a.count - b.count }
+    })
+    .filter((m) => m.kzt !== 0 || m.count !== 0)
+  return { taken: taken.slice(0, 50), count: taken.length, months }
+}
+
 // The rule that reads a notification: the first that matches, or none.
-const ruleFor = (n, rules = BUILT_IN_RULES) => rules.find((r) => ruleMatches(r, n))
+const ruleFor = (n, rules = BUILT_IN_RULES) => rules.find((r) => ruleMatches(r, n) && !(r.guarded && isMoneyNote(n)))
 
 // Whether a captured notification may be written at all (Log Payment asks before writing).
 function shouldSave(n, rulesText) {
@@ -976,4 +1076,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, BUILT_IN_RULES, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, amountsIn, suggestRule, previewRule, BUILT_IN_RULES, PARSERS }

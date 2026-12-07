@@ -143,3 +143,55 @@ test('reparseLines and captured take the rules', () => {
   assert.equal(lib.captured(text, dontSave).length, 1, 'a stored line a dont-save rule covers is skipped')
   assert.equal(lib.reparseLines(text, '', undefined, lines({ 'rule-off': 'kaspi-purchase' })).filter((p) => p.amount).length, 0)
 })
+
+// Teaching: a rule made from one notification reads it as the built-in rule does.
+for (const builtIn of lib.BUILT_IN_RULES.filter((r) => !['ignore', 'dont-save'].includes(r.kind))) {
+  test(`suggestRule from ${builtIn.id}'s example reads the same`, () => {
+    const n = { time, app: appName[builtIn.app], subtitle: '', ...builtIn.example }
+    const want = lib.parse(n)
+    const amount = lib.amountsIn(n).find((a) => Math.abs(a.value) === Math.abs(want.amount))
+    assert.ok(amount, 'the amount is offered')
+    const lines = n.body.split('\n')
+    const line = lines.findIndex((l) => l.trim() === want.merchant)
+    const merchant = line > 0 ? line : n.title.trim() === want.merchant ? 'title' : undefined
+    const rule = lib.suggestRule(n, builtIn.kind, { id: 'own-t', amount: amount.at, merchant })
+    if (!rule) return // nothing stable before the amount: the form is the way
+    const got = lib.parse(n, undefined, lib.activeRules(JSON.stringify({ time, rule })))
+    assert.equal(Math.abs(got.kzt), Math.abs(want.kzt))
+    if (merchant !== undefined) assert.equal(got.merchant, want.merchant)
+    assert.ok(!JSON.stringify(rule.when).match(/\d/), 'no digits in the tests')
+  })
+}
+
+test('an own Ignore or Don\'t save never takes a payment, whatever its words', () => {
+  const reaction = { time, app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '', body: 'Name N.: ❤️' }
+  const broad = { id: 'own-gold', app: 'Kaspi', kind: 'ignore', when: { title: { starts: 'Kaspi Gold' } } }
+  for (const kind of ['ignore', 'dont-save']) {
+    const text = lines({ rule: { ...broad, kind } })
+    assert.equal(lib.parse(purchase, undefined, lib.activeRules(text)).amount, 2500, `${kind}: the purchase still counts`)
+    assert.equal(lib.shouldSave(purchase, text), true, `${kind}: the purchase is still saved`)
+    const offToo = text + '\n' + JSON.stringify({ time: '2026-12-07T13:00:00+05:00', 'rule-off': 'kaspi-purchase' })
+    assert.equal(lib.ruleFor(purchase, lib.activeRules(offToo)), undefined, `${kind}: built-in off: not handled, never ${kind}`)
+    assert.equal(lib.shouldSave(purchase, offToo), true)
+  }
+  assert.equal(lib.parse(reaction, undefined, lib.activeRules(lines({ rule: broad }))).kind, 'ignore', 'the reaction itself is ignored')
+  assert.deepEqual(lib.suggestRule(reaction, 'ignore').when, { body: { starts: 'Name N.: ❤️' } }, 'not the title purchases share')
+})
+
+test('suggestRule: an ad by its title; nothing stable gives null', () => {
+  assert.deepEqual(lib.suggestRule(ad, 'ignore').when, { title: { starts: 'Kaspi Гид' } })
+  assert.equal(lib.suggestRule({ app: 'X', title: '12', body: '34' }, 'ignore'), null)
+  assert.equal(lib.amountsIn({ body: 'Ежемесячно 100 держателей получают 500 000 ₸' }).length, 1, 'a count is no amount')
+})
+
+test('previewRule: what it takes and the spending it adds', () => {
+  const other = { ...purchase, time: '2026-11-07T12:00:00+05:00', body: 'Покупка: 1 000 ₸\nBIG\nДоступно: 1 ₸' }
+  const text = [ad, purchase, other].map((n) => JSON.stringify(n)).join('\n')
+  const off = lines({ 'rule-off': 'kaspi-purchase' })
+  const rule = lib.suggestRule(purchase, 'payment', { id: 'own-p', amount: lib.amountsIn(purchase)[0].at, merchant: 1 })
+  const preview = lib.previewRule(text, '', off, rule)
+  assert.equal(preview.count, 2)
+  assert.deepEqual(preview.taken.map((t) => t.merchant).sort(), ['BIG', 'SMALL'])
+  assert.deepEqual(preview.months, [{ month: '2026-12', kzt: 2500, count: 1 }, { month: '2026-11', kzt: 1000, count: 1 }])
+  assert.deepEqual(lib.previewRule(text, '', '', rule).months, [], 'same as the built-in: no change')
+})
