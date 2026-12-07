@@ -144,6 +144,17 @@ test('a group switch covers own rules too; a bank the user taught is its own gro
   assert.equal(lib.ruleList(kaspiOff).find((r) => r.id === 'own-ads').bankOff, true)
 })
 
+test('several conditions in one rule, and "does not contain"', () => {
+  const bonus = { time, app: 'Kaspi.kz', title: 'Kaspi Бонус', subtitle: '', body: 'Начислено 50 Бонусов' }
+  const rule = { id: 'own-bonus', app: 'Kaspi', kind: 'ignore',
+    when: { title: { starts: 'Kaspi', without: 'Gold' }, body: { contains: 'Бонус', without: ['Покупка', 'Перевод'] } } }
+  const rules = lib.activeRules(lines({ rule }))
+  assert.equal(lib.ruleFor(bonus, rules).id, 'own-bonus')
+  assert.notEqual(lib.ruleFor({ ...bonus, body: 'Перевод и Бонус' }, rules)?.id, 'own-bonus', 'excluded word in the body')
+  assert.notEqual(lib.ruleFor({ ...bonus, title: 'Kaspi Gold' }, rules)?.id, 'own-bonus', 'excluded word in the title')
+  assert.notEqual(lib.ruleFor({ ...bonus, body: 'Начислено' }, rules)?.id, 'own-bonus', 'every condition must hold')
+})
+
 test('the rules list: own first, switches, what each example reads', () => {
   const list = lib.ruleList(lines({ rule: ignoreAds }, { 'rule-off': 'kaspi-refund' }))
   assert.deepEqual([list[0].id, list[0].builtIn, list[0].enabled], ['own-ads', false, true])

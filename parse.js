@@ -131,6 +131,8 @@ function meets(text, test) {
   return (!test.starts || anyOf(test.starts).some((w) => text.trimStart().startsWith(w)))
     && (!test.contains || anyOf(test.contains).some((w) => text.includes(w)))
     && (!test.line || anyOf(test.line).some((w) => lines.some((l) => l.startsWith(w))))
+    // "does not contain": none of the words anywhere (what a rule must never take)
+    && (!test.without || !anyOf(test.without).some((w) => text.includes(w)))
 }
 
 function ruleMatches(rule, n) {
