@@ -113,6 +113,21 @@ test('an own rule that cannot work is left out, not fatal', () => {
   assert.equal(lib.activeRules(text).length, lib.BUILT_IN_RULES.length)
 })
 
+test('a bank switched off: its built-in rules rest, except Don\'t save', () => {
+  const off = lines({ 'app-off': 'Kaspi' })
+  assert.equal(lib.parse(purchase, undefined, lib.activeRules(off)).amount, undefined)
+  const code = { time, app: 'Kaspi.kz', title: 'Kaspi Gold', subtitle: '', body: 'Вы совершаете платеж в SHOP 1 500 ₸\nКод: 000000' }
+  assert.equal(lib.shouldSave(code, off), false, 'a security code is never saved')
+  const freedom = lib.BUILT_IN_RULES.find((r) => r.id === 'freedom-payment')
+  assert.ok(lib.activeRules(off).includes(freedom), 'other banks stay on')
+  assert.equal(lib.parse(purchase, undefined, lib.activeRules(off + '\n' + lines({ 'app-on': 'Kaspi' }).replace('12:00:00', '12:00:09'))).amount, 2500)
+  const list = lib.banks(off)
+  assert.deepEqual(list.map((b) => [b.name, b.on]), [['Kaspi.kz', false], ['Freedom', true], ['Halyk', true]])
+  assert.ok(list[0].rules > 3)
+  assert.equal(lib.ruleList(off).find((r) => r.id === 'kaspi-purchase').bankOff, true)
+  assert.deepEqual(lib.banks('').map((b) => b.on), [true, true, true], 'no line: on')
+})
+
 test('the rules list: own first, switches, what each example reads', () => {
   const list = lib.ruleList(lines({ rule: ignoreAds }, { 'rule-off': 'kaspi-refund' }))
   assert.deepEqual([list[0].id, list[0].builtIn, list[0].enabled], ['own-ads', false, true])

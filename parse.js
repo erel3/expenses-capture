@@ -207,6 +207,8 @@ function applyRule(rule, n) {
 //   {"time", "rule": {id, app, kind, …}}     an own rule, added or changed
 //   {"time", "rule-off" | "rule-on": id}      a rule (own or built-in) switched
 //   {"time", "rule-delete": id}               an own rule gone
+//   {"time", "app-on" | "app-off": "Kaspi"}    a bank's built-in rules switched together (Settings
+//                                             → Banks, onboarding); a bank with no line is on
 // An own rule that cannot work (no app or kind, a money kind without an amount, a regex that does
 // not compile) is left out rather than breaking every read.
 const KINDS = ['payment', 'refund', 'transfer', 'money-in', 'own', 'ignore', 'dont-save']
@@ -239,24 +241,45 @@ function readRules(text) {
   lines.sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0))
   const own = new Map() // id -> rule, in the order first added
   const off = new Set()
+  const banksOff = new Set()
   for (const e of lines) {
-    if (e.rule && e.rule.id) own.set(e.rule.id, e.rule)
+    if (e['app-off']) banksOff.add(String(e['app-off']))
+    else if (e['app-on']) banksOff.delete(String(e['app-on']))
+    else if (e.rule && e.rule.id) own.set(e.rule.id, e.rule)
     else if (e['rule-delete']) own.delete(e['rule-delete'])
     else if (e['rule-off']) off.add(e['rule-off'])
     else if (e['rule-on']) off.delete(e['rule-on'])
   }
   const builtIn = new Set(BUILT_IN_RULES.map((r) => r.id))
-  return { own: [...own.values()].filter((r) => !builtIn.has(r.id) && usable(r)), off }
+  return { own: [...own.values()].filter((r) => !builtIn.has(r.id) && usable(r)), off, banksOff }
 }
+
+// The banks with built-in rules, by the name their notifications carry (what the automation's
+// Notification trigger lists).
+const BANKS = [
+  { app: 'Kaspi', name: 'Kaspi.kz' },
+  { app: 'Freedom', name: 'Freedom' },
+  { app: 'Halyk', name: 'Halyk' }
+]
+
+// Every bank with its switch and how many built-in rules it has.
+function banks(rulesText) {
+  const { banksOff } = readRules(rulesText)
+  return BANKS.map((b) => ({ ...b, on: !banksOff.has(b.app), rules: BUILT_IN_RULES.filter((r) => r.app === b.app).length }))
+}
+
+// A built-in rule in force: its own switch on, and its bank on. Don't save (security codes) works
+// whatever the bank's switch: a code must never be saved.
+const builtInOn = (r, off, banksOff) => !off.has(r.id) && (r.kind === 'dont-save' || !banksOff.has(r.app))
 
 // The rules in force: own rules first (a user's rule beats a built-in one), then the built-ins,
 // each unless switched off. An own Ignore or Don't save rule is `guarded`: it never takes a
 // notification a built-in money rule matches, switched on or off (owner 2026-12-07: an Ignore made
 // from a "Kaspi Gold" reaction must never take the Kaspi Gold purchases out of spending).
 function activeRules(rulesText) {
-  const { own, off } = readRules(rulesText)
+  const { own, off, banksOff } = readRules(rulesText)
   const guard = (r) => (MONEY.includes(r.kind) ? r : { ...r, guarded: true })
-  return [...own.map(guard), ...BUILT_IN_RULES].filter((r) => !off.has(r.id))
+  return [...own.map(guard).filter((r) => !off.has(r.id)), ...BUILT_IN_RULES.filter((r) => builtInOn(r, off, banksOff))]
 }
 
 const BUILT_IN_MONEY = BUILT_IN_RULES.filter((r) => MONEY.includes(r.kind))
@@ -265,10 +288,11 @@ const isMoneyNote = (n) => BUILT_IN_MONEY.some((r) => ruleMatches(r, n))
 // Every rule, for the apps' rules screen: own first, each with whether it is on, and what it reads
 // from its example.
 function ruleList(rulesText) {
-  const { own, off } = readRules(rulesText)
+  const { own, off, banksOff } = readRules(rulesText)
   return [...own.map((r) => ({ ...r, builtIn: false })), ...BUILT_IN_RULES.map((r) => ({ ...r, builtIn: true }))]
     .map((r) => {
       const out = { ...r, enabled: !off.has(r.id) }
+      if (r.builtIn && banksOff.has(r.app)) out.bankOff = true
       if (r.example) {
         try {
           const hit = applyRule(r, { app: r.app, title: String(r.example.title || ''), body: String(r.example.body || '') })
@@ -1076,4 +1100,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, amountsIn, suggestRule, previewRule, BUILT_IN_RULES, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, BUILT_IN_RULES, PARSERS }
