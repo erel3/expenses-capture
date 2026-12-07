@@ -568,7 +568,7 @@ function pushId(n) {
 // starts with it, up to a word's end ("GLOVO" covers "GLOVO GLOVO ALSQ11URK", an order code each
 // time; "SMALL" not "SMALLWORLD"); the longest that fits wins, so "WOLT.COM" beats "WOLT".
 function readEdits(text) {
-  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), seen: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
+  const edits = { category: new Map(), merchant: new Map(), amount: new Map(), hidden: new Map(), seen: new Map(), deleted: new Map(), own: new Set(), notOwn: new Set(), subscription: new Map() }
   const lines = []
   for (const line of String(text || '').split('\n')) {
     if (!line.trim()) continue
@@ -589,6 +589,11 @@ function readEdits(text) {
     // {"edit": "seen", "id"}: a notification no rule reads (an ad), looked at, nothing to do.
     // Unlike hide it never touches money: a rule made later still reads it and counts it.
     else if ((e.edit === 'seen' || e.edit === 'unseen') && e.id) edits.seen.set(e.id, e.edit === 'seen')
+    // {"edit": "delete" | "undelete", "id"}: gone from every list and total on every device; the
+    // writer of the line's file purges it from the file once the undo time is over (`purge`).
+    else if ((e.edit === 'delete' || e.edit === 'undelete') && e.id) {
+      edits.deleted.set(e.id, e.edit === 'delete' ? Date.parse(e.time) || 0 : undefined)
+    }
     // {"edit": "own", "value": "*0000"}: a transfer whose details hold this is to the owner's own
     // card or account, so no spending. "not-own" takes it back, and is the answer "not mine" to the
     // apps' question: either answer ends the question.
@@ -790,7 +795,8 @@ function readLines(text, rules = BUILT_IN_RULES) {
   return { lines, unreadable, statements }
 }
 
-function reparseLines(text, editsText, report, rulesText) {
+// `deletedOut`, when given, receives what a delete correction took out (Recently Deleted).
+function reparseLines(text, editsText, report, rulesText, deletedOut) {
   const edits = readEdits(editsText)
   const rules = activeRules(rulesText)
   // Every line first, then in time order: the files are read one after another (Mac-2026.json
@@ -826,7 +832,47 @@ function reparseLines(text, editsText, report, rulesText) {
     out.push(p)
   }
   foreignInTenge(out)
-  return [...mergeStatements(out, statements, report).map((p) => applyEdits(p, edits)), ...unreadable]
+  const merged = mergeStatements(out, statements, report).map((p) => applyEdits(p, edits))
+  const deletedAt = (p) => [p.id, ...(p.aliases || [])].map((id) => edits.deleted.get(id)).find((t) => t !== undefined)
+  const kept = []
+  for (const p of merged) {
+    const at = deletedAt(p)
+    if (at === undefined) kept.push(p)
+    else deletedOut?.push({ ...p, deletedAt: new Date(at).toISOString() })
+  }
+  return [...kept, ...unreadable]
+}
+
+// One data file of this install without the lines it may drop for good: a deleted line once the
+// undo time (`keepMs`) is over, and a line a BUILT-IN Don't save rule covers (a security code
+// captured before its rule). An own Don't save rule never purges: a mistaken one must not erase
+// history. Every other line stays byte for byte, torn and unreadable ones too.
+// -> {text, removed}; `removed` 0 means: leave the file alone.
+function purge(fileText, editsText, nowMs, keepMs) {
+  const edits = readEdits(editsText)
+  const codes = BUILT_IN_RULES.filter((r) => r.kind === 'dont-save')
+  const kept = []
+  let removed = 0
+  for (const line of String(fileText || '').split('\n')) {
+    if (!line.trim()) continue
+    let n
+    try {
+      n = JSON.parse(line)
+    } catch (_) {
+      kept.push(line)
+      continue
+    }
+    if (n && typeof n === 'object' && n.app) {
+      const at = edits.deleted.get(pushId(n))
+      const code = !allowed({ app: String(n.app), title: String(n.title || ''), body: String(n.body || '') }, codes)
+      if (code || (at !== undefined && at <= nowMs - keepMs)) {
+        removed += 1
+        continue
+      }
+    }
+    kept.push(line)
+  }
+  return { text: kept.length ? kept.join('\n') + '\n' : '', removed }
 }
 
 // The account a statement (its header's kind: "kaspi-gold") and its rows are of.
@@ -846,13 +892,15 @@ function covers(s, day) {
 // rows), parsed and with the id reparseLines gives it, newest first: what the apps' Raw list
 // shows, each marked by whether reparseLines used it (a payment, a greyed row, folded into a
 // statement row through its `aliases`) or not (no parser for it, a repeat, not in the statement).
-function captured(text, rulesText) {
+function captured(text, rulesText, editsText) {
   const rules = activeRules(rulesText)
+  const deleted = readEdits(editsText).deleted
   const { lines, unreadable } = readLines(text, rules)
   const out = new Map()
   for (const n of lines) {
     if (n.app === 'Kaspi statement') continue
     const id = pushId(n)
+    if (deleted.get(id) !== undefined) continue
     if (!out.has(id)) out.set(id, { ...parse(n, undefined, rules), id })
   }
   const at = (p) => Date.parse(p.time) || 0
@@ -1164,4 +1212,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, anonymizeStatement, BUILT_IN_RULES, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, anonymizeStatement, purge, BUILT_IN_RULES, PARSERS }
