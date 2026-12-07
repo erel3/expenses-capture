@@ -23,8 +23,9 @@ devices write, and a line once vanished that way.
   runs the app's **Log Payment** action with it. The app's capture setup screen walks through it.
 - **Readers** (the apps, `just reparse`) read every data file together through `reparseLines`,
   which drops probes and repeated pushes, gives each push a stable `id`, merges statements and
-  applies the corrections. Nothing captured is ever rewritten or deleted; hiding is the undoable
-  delete.
+  applies the corrections. Hiding keeps a payment listed but not counted; a `delete` correction
+  takes it out everywhere, and after 7 days the app that wrote its file rewrites that file
+  without it (`purge`, which also drops stored security codes). Nothing else is ever rewritten.
 - `just reparse` writes the Mac's copy, `~/.local/share/expenses/payments.json`:
 
       duckdb -c "select * from read_json('~/.local/share/expenses/payments.json', union_by_name=true)"
