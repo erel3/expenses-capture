@@ -128,6 +128,22 @@ test('a bank switched off: its built-in rules rest, except Don\'t save', () => {
   assert.deepEqual(lib.banks('').map((b) => b.on), [true, true, true], 'no line: on')
 })
 
+test('a group switch covers own rules too; a bank the user taught is its own group', () => {
+  const jusan = { time, app: 'Jusan', title: 'Jusan', subtitle: '', body: 'Оплата: 1 200 ₸\nCAFE' }
+  const own = { id: 'own-jusan', app: 'Jusan', kind: 'payment', when: { body: { starts: 'Оплата:' } },
+    amount: { after: 'Оплата:' }, merchant: { lineAfter: 'Оплата:' } }
+  const text = lines({ rule: own }, { rule: ignoreAds })
+  assert.equal(lib.parse(jusan, undefined, lib.activeRules(text)).amount, 1200)
+  const groups = lib.banks(text)
+  assert.deepEqual(groups.map((b) => [b.app, b.builtIn, b.rules > 0]).slice(-1), [['Jusan', false, true]])
+  assert.equal(groups.find((b) => b.app === 'Kaspi').rules, lib.BUILT_IN_RULES.filter((r) => r.app === 'Kaspi').length + 1, 'own Kaspi rule counted')
+  const off = text + '\n' + JSON.stringify({ time: '2026-12-07T13:00:00+05:00', 'app-off': 'Jusan' })
+  assert.equal(lib.parse(jusan, undefined, lib.activeRules(off)).amount, undefined, 'its own rules rest')
+  const kaspiOff = text + '\n' + JSON.stringify({ time: '2026-12-07T13:00:00+05:00', 'app-off': 'Kaspi' })
+  assert.equal(lib.parse(ad, undefined, lib.activeRules(kaspiOff)).kind, undefined, 'own Kaspi.kz rule rests with Kaspi')
+  assert.equal(lib.ruleList(kaspiOff).find((r) => r.id === 'own-ads').bankOff, true)
+})
+
 test('the rules list: own first, switches, what each example reads', () => {
   const list = lib.ruleList(lines({ rule: ignoreAds }, { 'rule-off': 'kaspi-refund' }))
   assert.deepEqual([list[0].id, list[0].builtIn, list[0].enabled], ['own-ads', false, true])

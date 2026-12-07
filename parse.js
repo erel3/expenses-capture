@@ -264,10 +264,20 @@ const BANKS = [
   { app: 'Halyk', name: 'Halyk' }
 ]
 
-// Every bank with its switch and how many built-in rules it has.
+// The group a rule belongs to: a bank with built-in rules when its app is that bank's ("Kaspi.kz"
+// -> Kaspi), else its own app name (a bank the user taught: "Jusan").
+const groupOf = (rule) => (BANKS.find((b) => String(rule.app).toLowerCase().includes(b.app.toLowerCase())) || { app: rule.app }).app
+
+// Every group with its switch and how many rules it has: the banks with built-in rules, then every
+// other app the user made rules for. A switch covers all of a group's rules, built-in and own.
 function banks(rulesText) {
-  const { banksOff } = readRules(rulesText)
-  return BANKS.map((b) => ({ ...b, on: !banksOff.has(b.app), rules: BUILT_IN_RULES.filter((r) => r.app === b.app).length }))
+  const { own, banksOff } = readRules(rulesText)
+  const ownOf = (app) => own.filter((r) => groupOf(r) === app).length
+  const builtIn = BANKS.map((b) => ({ ...b, builtIn: true, on: !banksOff.has(b.app),
+    rules: BUILT_IN_RULES.filter((r) => r.app === b.app).length + ownOf(b.app) }))
+  const taught = [...new Set(own.map(groupOf))].filter((app) => !BANKS.some((b) => b.app === app))
+    .map((app) => ({ app, name: app, builtIn: false, on: !banksOff.has(app), rules: ownOf(app) }))
+  return [...builtIn, ...taught]
 }
 
 // A built-in rule in force: its own switch on, and its bank on. Don't save (security codes) works
@@ -281,7 +291,8 @@ const builtInOn = (r, off, banksOff) => !off.has(r.id) && (r.kind === 'dont-save
 function activeRules(rulesText) {
   const { own, off, banksOff } = readRules(rulesText)
   const guard = (r) => (MONEY.includes(r.kind) ? r : { ...r, guarded: true })
-  return [...own.map(guard).filter((r) => !off.has(r.id)), ...BUILT_IN_RULES.filter((r) => builtInOn(r, off, banksOff))]
+  const ownOn = (r) => !off.has(r.id) && (r.kind === 'dont-save' || !banksOff.has(groupOf(r)))
+  return [...own.filter(ownOn).map(guard), ...BUILT_IN_RULES.filter((r) => builtInOn(r, off, banksOff))]
 }
 
 const BUILT_IN_MONEY = BUILT_IN_RULES.filter((r) => MONEY.includes(r.kind))
@@ -294,7 +305,7 @@ function ruleList(rulesText) {
   return [...own.map((r) => ({ ...r, builtIn: false })), ...BUILT_IN_RULES.map((r) => ({ ...r, builtIn: true }))]
     .map((r) => {
       const out = { ...r, enabled: !off.has(r.id) }
-      if (r.builtIn && banksOff.has(r.app)) out.bankOff = true
+      if (banksOff.has(groupOf(r))) out.bankOff = true
       if (r.example) {
         try {
           const hit = applyRule(r, { app: r.app, title: String(r.example.title || ''), body: String(r.example.body || '') })
@@ -1074,6 +1085,34 @@ function checkSummary(full, rows) {
   }
 }
 
+// A statement of a bank nobody reads yet, made safe to send (the apps' "Request support"): the
+// layout kept, every digit 0, every word masked letter by letter (Latin x, Cyrillic ж, case kept)
+// unless it is a statement's own vocabulary: operation kinds, column names, bank names. Names,
+// merchants, card and account numbers never survive. The user sees the result before sending.
+const STATEMENT_WORDS = new Set(`
+  выписка дата даты сумма суммы операция операции детали описание покупка покупки перевод переводы
+  пополнение пополнения снятие снятия разное поступление поступления зачисление зачисления кредитов
+  кредит со своего своих свой свои счета счетов счет счёт на с по от за до период остаток доступно
+  баланс карта карты карте номер валюта комиссия комиссии возврат отмена кешбэк итого начальный
+  конечный лимит платеж платёж платежи оплата сумма приход расход дебет кредит в и из банк банка
+  мобильный перевод между депозит проценты вознаграждение тенге тг
+  statement date amount operation operations details description purchase purchases transfer
+  transfers deposit deposits withdrawal withdrawals balance card account period from to total fee
+  fees refund payment payments cash currency credit debit opening closing available income expense
+  kaspi gold red halyk freedom jusan forte bcc homebank kzt usd eur rub
+`.split(/\s+/).filter(Boolean))
+function anonymizeStatement(text) {
+  return String(text || '').replace(/\d/g, '0').replace(/[\p{L}]+/gu, (word) => {
+    // A lone lowercase letter is a preposition (в, с, и); a capital one may be a name's initial.
+    if (STATEMENT_WORDS.has(word.toLowerCase()) || (word.length === 1 && word === word.toLowerCase())) return word
+    return [...word].map((ch) => {
+      const upper = ch !== ch.toLowerCase()
+      const mask = /[\u0400-\u04FF]/.test(ch) ? 'ж' : 'x'
+      return upper ? mask.toUpperCase() : mask
+    }).join('')
+  })
+}
+
 // Kaspi Gold statement text (PDFKit, every page joined) -> the lines its file holds: a header
 // {"statement": "kaspi-gold", "from", "to", "issued"} and one line per row {"app": "Kaspi
 // statement", "time" (the day, noon), "date", "seq", "body", "statement"}. `seq` is the row's place
@@ -1123,4 +1162,4 @@ function parseStatement(text) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, BUILT_IN_RULES, PARSERS }
+if (typeof module !== 'undefined') module.exports = { parse, reparseLines, captured, parseStatement, categories, subscriptions, pushId, shouldSave, ruleFor, ruleList, activeRules, banks, amountsIn, suggestRule, previewRule, anonymizeStatement, BUILT_IN_RULES, PARSERS }

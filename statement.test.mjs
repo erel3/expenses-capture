@@ -260,3 +260,14 @@ test('statement rows and Gold pushes carry their account', () => {
   const out = lib.reparseLines(file)
   assert.ok(out.filter((p) => p.app === 'Kaspi statement' && p.amount !== undefined).every((p) => p.account === 'kaspi-gold'))
 })
+
+test('an anonymized statement keeps the layout and the bank words, nothing personal', () => {
+  const text = 'Выписка по карте Jusan *1234 за период 01.11.26 - 30.11.26\nИванов Иван Иванович\n05.11.26  - 2 500,00 ₸  Покупка  SMALL SHOP\n06.11.26  - 10 000,00 ₸  Перевод  Петров П.'
+  const out = lib.anonymizeStatement(text)
+  assert.equal(out.split('\n').length, 4)
+  assert.equal(out.length, text.length, 'every character in its place')
+  for (const secret of ['1234', 'Иванов', 'Иван', 'SMALL', 'SHOP', 'Петров', 'П.', '2 500', '10 000']) assert.ok(!out.includes(secret), secret)
+  for (const kept of ['Выписка', 'Покупка', 'Перевод', 'Jusan', '₸', 'за период']) assert.ok(out.includes(kept), kept)
+  assert.ok(out.includes('Жжжжжж Жжжж'), 'a name masked letter by letter, case kept')
+  assert.ok(out.includes('00.00.00  - 0 000,00 ₸'), 'digits zeroed')
+})
