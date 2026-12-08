@@ -4,14 +4,16 @@
 // (parse.js reparseLines, shared with the Expenses apps).
 //   node reparse.mjs [file ...] > out.json      (files given: no corrections applied)
 // Without files: the Expenses app's iCloud container, Documents: every <device>-<year>[-<id>].json,
-// archive-*.json and kaspi-*.json (what was captured, typed or imported) and every
+// archive-*.json, kaspi-*.json and freedom-*.json (what was captured, typed or imported) and every
 // edits-<device>[-<id>].json (what the apps corrected), rules-<device>-<id>.json (own rules and
-// switches). Each file has one writer.
+// switches). Each file has one writer. The Mac app's cached rates against the tenge, when there,
+// split a Freedom statement's foreign payments as the app does (parse.js freedomTenge).
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import lib from './parse.js'
 
 const FOLDER = `${homedir()}/Library/Mobile Documents/iCloud~com~akim~expenses/Documents`
+const RATES = `${homedir()}/Library/Caches/com.akim.expenses/rates-kzt.json`
 
 function files() {
   const names = existsSync(FOLDER) ? readdirSync(FOLDER).filter((f) => f.endsWith('.json') && f !== 'upload.json').sort() : []
@@ -26,7 +28,8 @@ const read = (paths) => paths.map((f) => readFileSync(f, 'utf8')).join('\n')
 const given = process.argv.slice(2)
 const { data, edits, rules } = given.length ? { data: given, edits: [], rules: [] } : files()
 const report = []
-for (const n of lib.reparseLines(read(data), read(edits), report, read(rules))) process.stdout.write(JSON.stringify(n) + '\n')
+const rates = existsSync(RATES) ? JSON.parse(readFileSync(RATES, 'utf8')).months : {}
+for (const n of lib.reparseLines(read(data), read(edits), report, read(rules), undefined, rates)) process.stdout.write(JSON.stringify(n) + '\n')
 
 // What the statements replaced, on stderr (stdout is the data): how many pushes and typed entries
 // folded into statement rows, and every push a statement did not list, by name, so a wrong drop
