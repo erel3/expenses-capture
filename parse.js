@@ -11,6 +11,82 @@ const PERSON = /^[\p{L}-]+(?: [\p{L}-]+)* \p{L}\.$/u
 // The operations a Kaspi Gold statement lists, longest first (one is a prefix of another).
 const STATEMENT_OPS = ['Поступление со своего счета', 'Перевод на свой счет', 'Пополнение', 'Покупка', 'Перевод', 'Разное', 'Снятие']
 
+// A Kaspi Gold statement in Kazakh or English (the bank issues all three): each language's words
+// for what the Russian one says. Rows are stored as the PDF gives them, so the row parser reads
+// every language; an operation or a summary label not listed here refuses the PDF (checkSummary).
+// Kazakh is printed with the Latin schwa ("Əртүрлі"); the Cyrillic one is listed too.
+const KASPI_LANGUAGES = [
+  {
+    period: /за период с (\d\d)\.(\d\d)\.(\d\d) по (\d\d)\.(\d\d)\.(\d\d)/,
+    issued: /от (\d{1,2}) ([а-я]+) (\d{4})/,
+    months: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'],
+    header: 'Дата Сумма Операция',
+    end: ['- Сумма заблокирована', 'Раздел «'],
+    skip: ['Приложение к Справке', 'АО «Kaspi Bank»'],
+    ops: {},
+    summary: {
+      'Поступления со своих счетов': 'Поступление со своего счета', 'Переводы на свои счета': 'Перевод на свой счет',
+      'Зачисления кредитов': 'Зачисления кредитов', 'Пополнения': 'Пополнение', 'Покупки': 'Покупка',
+      'Переводы': 'Перевод', 'Разное': 'Разное', 'Снятия': 'Снятие',
+    },
+  },
+  {
+    code: 'kz',
+    period: /(\d\d)\.(\d\d)\.(\d\d)ж\. бастап (\d\d)\.(\d\d)\.(\d\d)ж\. дейінгі кезең/,
+    issued: /(\d{1,2}) ([а-яәіңғүұқөһ]+) (\d{4}) №/,
+    months: ['қаңтар', 'ақпан', 'наурыз', 'сәуір', 'мамыр', 'маусым', 'шілде', 'тамыз', 'қыркүйек', 'қазан', 'қараша', 'желтоқсан'],
+    header: 'Күні Сомасы Операция',
+    end: ['- Сомаға тосқауыл', '«Карта бойынша операциялардың'],
+    skip: ['анықтамаға қосымша', '«Kaspi Bank» АҚ'],
+    ops: {
+      'Өз шотыңыздан түскені': 'Поступление со своего счета', 'Өз шоттарыңыздан түскені': 'Поступление со своего счета',
+      'Өз шотыңызға аудару': 'Перевод на свой счет', 'Өз шоттарыңызға аудару': 'Перевод на свой счет',
+      'Толықтыру': 'Пополнение', 'Зат сатып алу': 'Покупка', 'Аударым': 'Перевод',
+      'Əртүрлі': 'Разное', 'Әртүрлі': 'Разное', 'Ақша алу': 'Снятие',
+    },
+    summary: {
+      'Өз шоттарыңыздан түскені': 'Поступление со своего счета', 'Өз шоттарыңызға аудару': 'Перевод на свой счет',
+      'Кредиттер сомасын шотқа түсіру': 'Зачисления кредитов', 'Толықтыру': 'Пополнение', 'Зат сатып алу': 'Покупка',
+      'Аударым': 'Перевод', 'Əртүрлі': 'Разное', 'Әртүрлі': 'Разное', 'Ақша алу': 'Снятие',
+    },
+  },
+  {
+    code: 'en',
+    period: /for the period from (\d\d)\.(\d\d)\.(\d\d) to (\d\d)\.(\d\d)\.(\d\d)/,
+    issued: /dated ([A-Z][a-z]+) (\d{1,2}) (\d{4})/,
+    months: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+    monthFirst: true,
+    header: 'Date Amount Transaction',
+    end: ['- The amount is blocked', 'The section “'],
+    skip: ['Appendix to Statement', 'JSC «Kaspi Bank»'],
+    ops: {
+      'Receipt from your account': 'Поступление со своего счета', 'Receipts from your accounts': 'Поступление со своего счета',
+      'Transfer to your account': 'Перевод на свой счет', 'Transfers to your accounts': 'Перевод на свой счет',
+      'Replenishment': 'Пополнение', 'Purchases': 'Покупка', 'Transfers': 'Перевод', 'Others': 'Разное', 'Withdrawals': 'Снятие',
+    },
+    summary: {
+      'Receipts from your accounts': 'Поступление со своего счета', 'Transfers to your accounts': 'Перевод на свой счет',
+      'Credit proceeds': 'Зачисления кредитов', 'Replenishment': 'Пополнение', 'Purchases': 'Покупка',
+      'Transfers': 'Перевод', 'Others': 'Разное', 'Withdrawals': 'Снятие',
+    },
+  },
+]
+
+// Every language's word for an operation, longest first, with the Russian one it means.
+const KASPI_OPS = [
+  ...STATEMENT_OPS.map((op) => [op, op]),
+  ...KASPI_LANGUAGES.flatMap((l) => Object.entries(l.ops)),
+].sort((a, b) => b[0].length - a[0].length)
+
+// The operation a row's text starts with, as the Russian statement names it ("Purchases" -> "Покупка").
+function kaspiOp(text) {
+  const hit = KASPI_OPS.find(([word]) => text.startsWith(word))
+  return hit && { word: hit[0], op: hit[1] }
+}
+
+// A foreign payment's final settlement, its own row: "Курсовая разница" in every language.
+const SETTLEMENT = /\s*(?:Курсовая разница|Foreign exchange difference|Бағамдық айырма)$/
+
 // No merchant is named in code: categories come from the apps' corrections ("every WOLT payment:
 // food", parse.js readEdits), so the parser holds bank formats only and can be shared (owner,
 // 2026-12-06). New users start with these (renamed, restyled or deleted like any other) and add
@@ -467,11 +543,12 @@ const PARSERS = [
       const fx = (parts[0] || '').match(/^\(([-+]) ([\d\s]+,\d\d) ([A-Z]{3})\)$/)
       if (fx) parts.shift()
       const rest = parts.join('\n')
-      const op = STATEMENT_OPS.find((o) => rest.startsWith(o))
-      if (!op) return null
-      let details = rest.slice(op.length).replace(/\s+/g, ' ').trim()
-      const settlement = /Курсовая разница$/.test(details)
-      if (settlement) details = details.replace(/\s*Курсовая разница$/, '')
+      const found = kaspiOp(rest)
+      if (!found) return null
+      const op = found.op
+      let details = rest.slice(found.word.length).replace(/\s+/g, ' ').trim()
+      const settlement = SETTLEMENT.test(details)
+      if (settlement) details = details.replace(SETTLEMENT, '')
       const spent = (m[1] === '-' ? 1 : -1) * number(m[2])
       const common = { dateOnly: true, operation: op, merchant: details }
       const money = fx
@@ -654,7 +731,7 @@ function ownKey(details) {
 
 // A transfer that may be to the owner's own card: to a card, not to a person (owner, 2026-12-03:
 // ask, and count it as spending until answered).
-const ASK_OWN = /^На карту /
+const ASK_OWN = /^(?:На карту|To card|Картаға) /
 
 function applyEdits(p, edits) {
   // A row merged from a push or a manual entry answers to their ids too: a correction made on the
@@ -858,7 +935,8 @@ function reparseLines(text, editsText, report, rulesText, deletedOut) {
   // earlier ones, or an older line looks like a repeat of a newer one and is dropped (seen
   // 2026-11-25: a manual "Testing 200" from 15:25 vanished behind the same entry from 16:05).
   const { lines, unreadable, statements } = readLines(text, rules)
-  const rows = ownRows(lines, statements, report)
+  const sameRows = new Map()
+  const rows = ownRows(lines, statements, report, sameRows)
   const at = (n) => Date.parse(n.time) || 0
   rows.sort((a, b) => at(a) - at(b))
   const seen = new Map() // push without time -> when it was last seen, in ms
@@ -883,6 +961,7 @@ function reparseLines(text, editsText, report, rulesText, deletedOut) {
     }
     const p = parse(n, undefined, rules)
     p.id = id
+    if (sameRows.has(n)) p.aliases = sameRows.get(n)
     out.push(p)
   }
   foreignInTenge(out)
@@ -962,16 +1041,25 @@ function captured(text, rulesText, editsText) {
 }
 
 // The rows the later statement replaced and does not list the same are reported, never silent.
-function ownRows(lines, statements, report) {
+// What tells one statement's rows from another's: its period, and its language when not Russian.
+const statementName = (s) => `${s.from}_${s.to}${s.language ? `-${s.language}` : ''}`
+// A statement row's payment, in any language: account, day, place in the day, signed amount.
+const rowKey = (n) => {
+  const m = String(n.body).match(/^\S+ ([-+]) ([\d\s]+,\d\d) ₸/)
+  return `${rowAccount(n)}|${n.date}|${n.seq}|${m ? m[1] + m[2].replace(/\s/g, '') : n.body}`
+}
+function ownRows(lines, statements, report, sameRows = new Map()) {
   if (!statements.length) return lines
-  const name = (s) => `${s.from}_${s.to}`
+  const name = statementName
   const owners = new Map()
   // Per account: a Gold statement never owns a day of another card's statement.
   const owner = (day, account) => {
     const key = `${account}|${day}`
     if (!owners.has(key)) {
+      // The latest issued; issued the same day, the Russian copy before the Kazakh and English.
+      const rank = (s) => `${s.issued || s.to}|${s.to}|${['en', 'kz', undefined].indexOf(s.language)}`
       const newest = statements.filter((s) => statementAccount(s) === account && covers(s, day))
-        .sort((a, b) => `${b.issued || b.to}|${b.to}`.localeCompare(`${a.issued || a.to}|${a.to}`))[0]
+        .sort((a, b) => rank(b).localeCompare(rank(a)))[0]
       owners.set(key, newest && name(newest))
     }
     return owners.get(key)
@@ -983,8 +1071,20 @@ function ownRows(lines, statements, report) {
   }
   const kept = lines.filter(mine)
   const listed = new Set(kept.filter((n) => n.app === 'Kaspi statement').map((n) => `${n.date}|${n.seq}|${n.body}`))
+  // The same payment in another statement (another language, or the same rows issued again): the
+  // same account, day, place in the day and amount. The row shown answers to its id as well, so
+  // a correction made on either copy follows the payment.
+  const same = new Map()
+  for (const n of kept) if (n.app === 'Kaspi statement' && n.statement) same.set(rowKey(n), n)
   for (const n of lines) {
-    if (!mine(n) && !listed.has(`${n.date}|${n.seq}|${n.body}`)) {
+    if (mine(n)) continue
+    const shown = same.get(rowKey(n))
+    if (shown) {
+      const id = pushId(n)
+      if (id !== pushId(shown)) sameRows.set(shown, [...(sameRows.get(shown) || []), id])
+      continue
+    }
+    if (!listed.has(`${n.date}|${n.seq}|${n.body}`)) {
       report?.push({ event: 'statement row replaced by a later statement', time: n.time, app: n.app, merchant: n.body.replace(/\n/g, ' '), kzt: undefined })
     }
   }
@@ -1157,34 +1257,29 @@ function mergeStatements(list, statements, report) {
 // the rows read: every kind must add up to the tiyn, the issue day included, or the import is
 // refused (a page read wrong, a row split in two, a new operation nobody parses). Owner,
 // 2026-12-03: a statement replaces the pushes, so it must be 100% right.
-const SUMMARY = {
-  'Поступление со своего счета': 'Поступления со своих счетов',
-  'Перевод на свой счет': 'Переводы на свои счета',
-  'Пополнение': 'Пополнения',
-  'Покупка': 'Покупки',
-  'Перевод': 'Переводы',
-  'Разное': 'Разное',
-  'Снятие': 'Снятия',
-}
-function checkSummary(full, rows) {
+// The statement's own summary against its rows, per operation, to the tiyn: a PDF whose rows do
+// not add up is refused (owner, 2026-12-03: a statement replaces the pushes, so it must be right).
+function checkSummary(full, rows, language) {
   const cents = (s) => Math.round(Math.abs(number(s)) * 100)
+  const labels = Object.keys(language.summary).sort((x, y) => y.length - x.length)
+  const escape = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const said = new Map()
-  for (const m of full.matchAll(/^(Поступления со своих счетов|Переводы на свои счета|Зачисления кредитов|Пополнения|Покупки|Переводы|Разное|Снятия) [-+] ([\d\s]+,\d\d) ₸/gm)) {
-    if (!said.has(m[1])) said.set(m[1], cents(m[2]))
+  for (const m of full.matchAll(new RegExp(`^(${labels.map(escape).join('|')}) [-+] ([\\d\\s]+,\\d\\d) ₸`, 'gm'))) {
+    const op = language.summary[m[1]]
+    if (!said.has(op)) said.set(op, cents(m[2]))
   }
-  if (!said.has('Покупки')) throw new Error('no summary of operations found')
+  if (!said.has('Покупка')) throw new Error('no summary of operations found')
   const sums = new Map()
   for (const r of rows) {
     const m = r.join('\n').match(/^\d\d\.\d\d\.\d\d ([-+]) ([\d\s]+,\d\d) ₸\s*(?:\([-+] [\d\s]+,\d\d [A-Z]{3}\)\s*)?([\s\S]*)$/)
-    const op = m && STATEMENT_OPS.find((o) => m[3].startsWith(o))
-    if (!op) throw new Error(`a row nobody reads: ${r[0]}`)
-    const label = SUMMARY[op]
-    sums.set(label, (sums.get(label) || 0) + (m[1] === '-' ? -1 : 1) * Math.round(number(m[2]) * 100))
+    const found = m && kaspiOp(m[3])
+    if (!found) throw new Error(`a row nobody reads: ${r[0]}`)
+    sums.set(found.op, (sums.get(found.op) || 0) + (m[1] === '-' ? -1 : 1) * Math.round(number(m[2]) * 100))
   }
-  for (const label of new Set([...said.keys(), ...sums.keys()])) {
-    const read = Math.abs(sums.get(label) || 0)
-    if (read !== (said.get(label) ?? 0)) {
-      throw new Error(`${label}: the rows add up to ${(read / 100).toFixed(2)} ₸, the statement says ${((said.get(label) ?? 0) / 100).toFixed(2)} ₸`)
+  for (const op of new Set([...said.keys(), ...sums.keys()])) {
+    const read = Math.abs(sums.get(op) || 0)
+    if (read !== (said.get(op) ?? 0)) {
+      throw new Error(`${op}: the rows add up to ${(read / 100).toFixed(2)} ₸, the statement says ${((said.get(op) ?? 0) / 100).toFixed(2)} ₸`)
     }
   }
 }
@@ -1204,6 +1299,10 @@ const STATEMENT_WORDS = new Set(`
   transfers deposit deposits withdrawal withdrawals balance card account period from to total fee
   fees refund payment payments cash currency credit debit opening closing available income expense
   kaspi gold red halyk freedom jusan forte bcc homebank kzt usd eur rub
+  replenishment receipt receipts others your accounts acquiring repayment overdraft pending
+  күні сомасы толығырақ толықтыру аударым аудару зат сатып алу ақша əртүрлі әртүрлі шот шоттар
+  шотыңыздан шоттарыңыздан шотыңызға шоттарыңызға түскені картаға карта бойынша кезең кезеңге
+  бастап дейінгі қолжетімді валютасы төлем басқа
 `.split(/\s+/).filter(Boolean))
 function anonymizeStatement(text) {
   return String(text || '').replace(/\d/g, '0').replace(/[\p{L}]+/gu, (word) => {
@@ -1227,27 +1326,31 @@ function parseStatement(text) {
   const all = String(text).split('\n').map((l) => l.trim())
   const full = all.join('\n')
   if (!/Kaspi Gold/.test(full)) throw new Error('not a Kaspi Gold statement')
-  const period = full.match(/за период с (\d\d)\.(\d\d)\.(\d\d) по (\d\d)\.(\d\d)\.(\d\d)/)
-  if (!period) throw new Error('no statement period found')
+  const language = KASPI_LANGUAGES.find((l) => l.period.test(full))
+  if (!language) throw new Error('no statement period found')
+  const period = full.match(language.period)
   const iso = (d, m, y) => `20${y}-${m}-${d}`
   const from = iso(period[1], period[2], period[3])
   const to = iso(period[4], period[5], period[6])
-  const months = { января: '01', февраля: '02', марта: '03', апреля: '04', мая: '05', июня: '06', июля: '07',
-    августа: '08', сентября: '09', октября: '10', ноября: '11', декабря: '12' }
-  const issuedMatch = full.match(/от (\d{1,2}) ([а-я]+) (\d{4})/)
-  const issued = issuedMatch && months[issuedMatch[2]]
-    ? `${issuedMatch[3]}-${months[issuedMatch[2]]}-${issuedMatch[1].padStart(2, '0')}` : to
-  const start = all.findIndex((l) => l.startsWith('Дата Сумма Операция'))
+  const issuedMatch = full.match(language.issued)
+  const [day, month, year] = issuedMatch
+    ? (language.monthFirst ? [issuedMatch[2], issuedMatch[1], issuedMatch[3]] : [issuedMatch[1], issuedMatch[2], issuedMatch[3]])
+    : []
+  const monthIndex = month ? language.months.indexOf(month) : -1
+  const issued = monthIndex >= 0 ? `${year}-${String(monthIndex + 1).padStart(2, '0')}-${day.padStart(2, '0')}` : to
+  const start = all.findIndex((l) => l.startsWith(language.header))
   if (start < 0) throw new Error('no operations table found')
   const rows = []
   for (const line of all.slice(start + 1)) {
-    if (line.startsWith('- Сумма заблокирована') || line.startsWith('Раздел «')) break
-    if (!line || line.startsWith('Приложение к Справке') || line.includes('АО «Kaspi Bank»') || line.startsWith('Дата Сумма')) continue
+    if (language.end.some((e) => line.startsWith(e))) break
+    if (!line || language.skip.some((s) => line.includes(s)) || line.startsWith(language.header)) continue
     if (/^\d\d\.\d\d\.\d\d [-+] /.test(line)) rows.push([line])
     else if (rows.length) rows[rows.length - 1].push(line)
   }
-  checkSummary(full, rows)
-  const name = `${from}_${to}`
+  checkSummary(full, rows, language)
+  // A Kazakh or English copy is its own statement (file, name): it never replaces the Russian one
+  // of the same period, and ownRows shows one of them per day.
+  const name = statementName({ from, to, language: language.code })
   const byDay = new Map()
   for (const r of rows) {
     const [d, m, y] = r[0].slice(0, 8).split('.')
@@ -1255,7 +1358,7 @@ function parseStatement(text) {
     if (!byDay.has(date)) byDay.set(date, [])
     byDay.get(date).push(r.join('\n'))
   }
-  const out = [{ statement: 'kaspi-gold', from, to, issued }]
+  const out = [{ statement: 'kaspi-gold', from, to, issued, ...(language.code ? { language: language.code } : {}) }]
   for (const [date, bodies] of byDay) {
     if (date === issued) continue
     // The statement lists a day newest first: count from its oldest.

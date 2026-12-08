@@ -218,7 +218,7 @@ test('Freedom purchases and transfers titled "Покупка X" / "Перево�
 
 test('a statement whose rows do not add up to its own summary is refused', () => {
   const text = statement('25.11.25', '25.11.26', rows).replace(/^Покупки - ([\d ]+),(\d\d) ₸/m, 'Покупки - 1,00 ₸')
-  assert.throws(() => lib.parseStatement(text), /Покупки: the rows add up to/)
+  assert.throws(() => lib.parseStatement(text), /Покупка: the rows add up to/)
   assert.throws(() => lib.parseStatement(statement('25.11.25', '25.11.26', rows).replace(/^Покупки.*\n/m, '').replace(/^\S+ [-+] .*₸\n/gm, '')), /no summary/)
 })
 
@@ -270,4 +270,71 @@ test('an anonymized statement keeps the layout and the bank words, nothing perso
   for (const kept of ['Выписка', 'Покупка', 'Перевод', 'Jusan', '₸', 'за период']) assert.ok(out.includes(kept), kept)
   assert.ok(out.includes('Жжжжжж Жжжж'), 'a name masked letter by letter, case kept')
   assert.ok(out.includes('00.00.00  - 0 000,00 ₸'), 'digits zeroed')
+})
+
+// The same statement as Kaspi issues it in Kazakh and in English: every word the bank prints
+// translated, the rows' merchants and people kept.
+const IN = {
+  kz: [
+    ['Приложение к Справке №1 от 25 ноября 2026', '25 қараша 2026 №1 анықтамаға қосымша'],
+    [/по Kaspi Gold за период с (\S+) по (\S+)/, '$1ж. бастап $2ж. дейінгі кезеңге Kaspi Gold бойынша'],
+    ['Дата Сумма Операция Детали', 'Күні Сомасы Операция Толығырақ'],
+    ['АО «Kaspi Bank», БИК CASPKZKA', '«Kaspi Bank» АҚ, БСК CASPKZKA'],
+    ['- Сумма заблокирована. Банк ожидает подтверждения от платежной системы.', '- Сомаға тосқауыл қойылған.'],
+    ['Раздел «Краткое содержание операций по карте»', '«Карта бойынша операциялардың қысқаша мазмұны» бөлімі'],
+    [/^Поступления со своих счетов /m, 'Өз шоттарыңыздан түскені '], [/^Переводы на свои счета /m, 'Өз шоттарыңызға аудару '],
+    [/^Пополнения /m, 'Толықтыру '], [/^Покупки /m, 'Зат сатып алу '], [/^Переводы /m, 'Аударым '], [/^Разное /m, 'Əртүрлі '],
+    [/^Снятия /m, 'Ақша алу '],
+    [/₸ Покупка /g, '₸ Зат сатып алу '], [/^Покупка /gm, 'Зат сатып алу '], [/₸ Перевод На карту /g, '₸ Аударым Картаға '],
+    [/₸ Перевод /g, '₸ Аударым '], [/₸ Разное /g, '₸ Əртүрлі '], [/₸ Снятие /g, '₸ Ақша алу '],
+    [/₸ Поступление со своего счета/g, '₸ Өз шотыңыздан түскені'], ['Курсовая разница', 'Бағамдық айырма'],
+  ],
+  en: [
+    ['Приложение к Справке №1 от 25 ноября 2026', 'Appendix to Statement No.1 dated November 25 2026'],
+    [/по Kaspi Gold за период с (\S+) по (\S+)/, 'balance statement for the period from $1 to $2 Kaspi Gold'],
+    ['Дата Сумма Операция Детали', 'Date Amount Transaction Details'],
+    ['АО «Kaspi Bank», БИК CASPKZKA', 'JSC «Kaspi Bank», BIC CASPKZKA'],
+    ['- Сумма заблокирована. Банк ожидает подтверждения от платежной системы.', '- The amount is blocked.'],
+    ['Раздел «Краткое содержание операций по карте»', 'The section “Transaction summary”'],
+    [/^Поступления со своих счетов /m, 'Receipts from your accounts '], [/^Переводы на свои счета /m, 'Transfers to your accounts '],
+    [/^Пополнения /m, 'Replenishment '], [/^Покупки /m, 'Purchases '], [/^Переводы /m, 'Transfers '], [/^Разное /m, 'Others '],
+    [/^Снятия /m, 'Withdrawals '],
+    [/₸ Покупка /g, '₸ Purchases '], [/^Покупка /gm, 'Purchases '], [/₸ Перевод На карту /g, '₸ Transfers To card '],
+    [/₸ Перевод /g, '₸ Transfers '], [/₸ Разное /g, '₸ Others '], [/₸ Снятие /g, '₸ Withdrawals '],
+    [/₸ Поступление со своего счета/g, '₸ Receipt from your account'], ['Курсовая разница', 'Foreign exchange difference'],
+  ],
+}
+const translate = (text, words) => words.reduce((t, [from, to]) => t.replace(from, to), text)
+
+test('a Kazakh or English statement reads exactly like the Russian one', () => {
+  const ru = statement('25.11.25', '25.11.26', rows)
+  const read = (text) => lib.reparseLines(lines(text)).map((p) =>
+    [p.date, p.seq, (p.merchant || '').replace(/^(?:Картаға|To card) /, 'На карту '), p.amount, p.currency, p.kzt, p.category, p.kind, p.operation, p.settlement, p.ownKey, p.ownQuestion])
+  const parsed = lib.parseStatement(ru)
+  for (const [code, words] of Object.entries(IN)) {
+    const text = translate(ru, words)
+    assert.ok(!/Покупк|Перевод|Пополнени|Поступлени|Разное|Снятие|Курсовая/.test(text), text)
+    assert.deepEqual(lib.parseStatement(text)[0], { ...parsed[0], language: code })
+    assert.deepEqual(read(text), read(ru))
+  }
+  // A summary that does not add up is refused in any language.
+  assert.throws(() => lib.parseStatement(translate(ru, IN.en).replace(/^Purchases - ([\d ]+),(\d\d) ₸/m, 'Purchases - 1,00 ₸')), /Покупка: the rows add up to/)
+})
+
+test('copies of one statement in several languages: one shown, a correction follows the payment', () => {
+  const ru = statement('25.11.25', '25.11.26', rows)
+  const kz = lines(translate(ru, IN.kz))
+  const en = lines(translate(ru, IN.en))
+  const linkedinOf = (text, edits) => lib.reparseLines(text, edits).find((p) => p.amount === 28.74)
+  // A correction made while only the English copy was imported.
+  const enRow = linkedinOf(en)
+  const edit = JSON.stringify({ time: '2026-11-30T10:00:00+05:00', edit: 'category', id: enRow.id, value: 'work' })
+  for (const files of [[en, file], [file, kz, en], [kz, en]]) {
+    const out = lib.reparseLines(files.join('\n'), edit)
+    assert.equal(out.filter((p) => p.amount !== undefined).length, lib.reparseLines(file).filter((p) => p.amount !== undefined).length, 'each payment once')
+    assert.equal(out.find((p) => p.amount === 28.74).category, 'work')
+  }
+  // The Russian copy shown when it is there (same issue day), the Kazakh one before the English.
+  assert.equal(linkedinOf([en, file, kz].join('\n')).merchant, 'LinkedIn P0000000000')
+  assert.match(linkedinOf([en, kz].join('\n')).statement, /-kz$/)
 })
