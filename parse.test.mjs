@@ -105,6 +105,7 @@ test('freedom debit becomes a payment', () => {
     currency: '₸',
     merchant: 'Arbuz.kz',
     category: '',
+    account: 'freedom-deposit',
   })
 })
 

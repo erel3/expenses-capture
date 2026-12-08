@@ -11,7 +11,7 @@ object per line):
 |---|---|---|
 | `<device>-<year>-<id>.json` | that install of the app | every notification Log Payment saved and every payment typed in that year |
 | `edits-<device>-<id>.json` | that install of the app | corrections: a category (for one payment or every payment of a merchant), an amount, hide/unhide, own accounts, subscriptions |
-| `kaspi-<from>_<to>-<id>.json` | the install that imported it | one Kaspi Gold statement, one line per row; the same statement imported on two devices is two files, read as overlapping statements (every row once) |
+| `kaspi-<from>_<to>[-kz\|-en]-<id>.json`, `freedom-<from>_<to>[-kz\|-en]-<id>.json` | the install that imported it | one statement (Kaspi Gold, Freedom Deposit Card; Russian, Kazakh or English), one line per row; the same statement imported on two devices, or in another language, is another file, read as overlapping statements (every row once) |
 | `iPhone-2026.json`, `Mac-2026.json`, `archive-2026.json`, `kaspi-<from>_<to>.json`, `edits-iPhone.json`, `edits-Mac.json` | `Expenses --migrate`, once | what the Shortcuts-based capture wrote until 2026-12-07 |
 
 `<id>` is made once per install, so two devices (or a reinstall) never write the same file. Every

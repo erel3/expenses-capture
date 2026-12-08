@@ -157,38 +157,39 @@ const BUILT_IN_RULES = [
 
   // Freedom. "Перевод между своими счетами", "+20 485,35 ₸": a move between own accounts, greyed,
   // named like the statement's own moves.
-  { id: 'freedom-own', app: 'Freedom', kind: 'own', when: { title: { contains: 'своими счетами' } },
+  { id: 'freedom-own', app: 'Freedom', kind: 'own', account: 'freedom-deposit', when: { title: { contains: 'своими счетами' } },
     amount: { start: true }, merchant: { title: true },
     example: { title: 'Перевод между своими счетами', body: '+20 485,35 ₸\nДоступно 1 ₸\nПополнено Deposit Card **0000' } },
   // "Пополнение с карты другого банка", "+5 000 ₸": the owner's own money from another bank (every
   // one seen matched a Kaspi transfer to the own card, 2026-11-23..12-02).
-  { id: 'freedom-top-up', app: 'Freedom', kind: 'own', when: { title: { starts: 'Пополнение с карты другого банка' }, body: { starts: '+' } },
+  { id: 'freedom-top-up', app: 'Freedom', kind: 'own', account: 'freedom-deposit', when: { title: { starts: 'Пополнение с карты другого банка' }, body: { starts: '+' } },
     amount: { start: true }, merchant: { title: true },
     example: { title: 'Пополнение с карты другого банка', body: '+5 000 ₸\nДоступно 1 ₸\nПополнено Deposit Card **0000' } },
-  { id: 'freedom-deposit-interest', app: 'Freedom', kind: 'money-in', when: { title: { starts: 'Вознаграждение по депозиту' } },
+  { id: 'freedom-deposit-interest', app: 'Freedom', kind: 'money-in', account: 'freedom-deposit', when: { title: { starts: 'Вознаграждение по депозиту' } },
     amount: { start: true }, merchant: { title: true },
     example: { title: 'Вознаграждение по депозиту Deposit Card', body: '+1,23 ₸\nПроценты за 01.11 - 30.11\nПополнено KZ00000' } },
   // A refund is titled "Возврат денег за заказ Arbuz.kz" with "+588 ₸"; cashback is a plus too, so a
   // plus counts only under a "Возврат" title.
-  { id: 'freedom-refund', app: 'Freedom', kind: 'refund', when: { title: { starts: 'Возврат' }, body: { starts: '+' } },
+  { id: 'freedom-refund', app: 'Freedom', kind: 'refund', account: 'freedom-deposit', when: { title: { starts: 'Возврат' }, body: { starts: '+' } },
     amount: { start: true }, merchant: { titleAfter: ['за заказ', 'за', 'Покупка', 'Перевод'] },
     example: { title: 'Возврат денег за заказ Arbuz.kz', body: '+588 ₸\nARBUZ\nДоступно 1 KZT\nПополнено Deposit Card **0000' } },
   // A debit starts the body with a minus: title "Списана сумма за заказ Arbuz.kz", "Покупка Aws
   // emea" (the merchant follows "за [заказ]", or the rest of the title), "Перевод Пример П." (a
   // transfer, as in Kaspi statements).
-  { id: 'freedom-transfer', app: 'Freedom', kind: 'transfer', when: { title: { starts: 'Перевод ' }, body: { starts: ['-', '−'] } },
+  { id: 'freedom-transfer', app: 'Freedom', kind: 'transfer', account: 'freedom-deposit', when: { title: { starts: 'Перевод ' }, body: { starts: ['-', '−'] } },
     amount: { start: true }, merchant: { titleAfter: ['Перевод'] },
     example: { title: 'Перевод Пример П.', body: '-10 000 ₸\nДоступно 1 ₸\nСписано с Deposit Card **0000' } },
-  { id: 'freedom-payment', app: 'Freedom', kind: 'payment', when: { body: { starts: ['-', '−'] } },
+  { id: 'freedom-payment', app: 'Freedom', kind: 'payment', account: 'freedom-deposit', when: { body: { starts: ['-', '−'] } },
     amount: { start: true }, merchant: { titleAfter: ['за заказ', 'за', 'Покупка', 'Перевод'] },
     example: { title: 'Списана сумма за заказ Arbuz.kz', body: '-16 586 ₸\nДоступно 1 ₸\nСписано с Deposit Card **0000' } },
-  // Not money: cashback (not tracked), failed payments, orders and deliveries, a transfer's
-  // delivery note ("Перевод поступил!", sent with the debit itself), a card added to a merchant.
+  // Not money: cashback (not tracked), failed payments, orders and deliveries, a statement ready to
+  // download ("Выписка готова"), a transfer's delivery note ("Перевод поступил!", sent with the
+  // debit itself), a card added to a merchant.
   { id: 'freedom-cashback', app: 'Freedom', kind: 'ignore',
     when: { title: { starts: ['Кешбэк', 'Отмена кешбэка', 'Зафиксировали рекорд по кешбэкам', 'Ваш уровень'] } },
     example: { title: 'Кешбэк за покупку', body: '+165,8 ₸\nARBUZ' } },
   { id: 'freedom-notices', app: 'Freedom', kind: 'ignore',
-    when: { title: { starts: ['Ошибка оплаты', 'Заказ ', 'Изменения в заказе', 'Отслеживайте заказ', 'Оцените нас'] } },
+    when: { title: { starts: ['Ошибка оплаты', 'Заказ ', 'Изменения в заказе', 'Отслеживайте заказ', 'Оцените нас', 'Выписка готова'] } },
     example: { title: 'Заказ оформлен', body: 'Ваш заказ №0000000 оплачен и будет доставлен в течение 40 минут.' } },
   { id: 'freedom-transfer-delivered', app: 'Freedom', kind: 'ignore', when: { body: { contains: 'Перевод поступил' } },
     example: { title: 'Перевод Пример П.', body: '10 000 ₸\nПеревод поступил! 😋' } },
@@ -467,7 +468,7 @@ function previewRule(text, editsText, rulesText, rule) {
   const rules = activeRules(withRule)
   const taken = []
   for (const n of captured(text, rulesText)) {
-    if (n.app === 'Manual' || n.app === 'Kaspi statement' || !ruleMatches(rule, n)) continue
+    if (n.app === 'Manual' || isStatementRow(n) || !ruleMatches(rule, n)) continue
     if (ruleFor(n, rules) !== rules.find((r) => r.id === rule.id)) continue
     const p = parse(n, undefined, rules)
     taken.push({ id: n.id, time: n.time, title: n.title, body: n.body, amount: p.amount, kzt: p.kzt, merchant: p.merchant, kind: p.kind, error: p.error })
@@ -567,7 +568,60 @@ const PARSERS = [
       return { ...common, ...money, ...(settlement ? { settlement: true } : {}) }
     },
   },
+  {
+    // A row of a Freedom Deposit Card statement (parseFreedomStatement): "07.12.2026 -32,949.00 ₸
+    // KZT Платеж" and its details, "ТОО "Arbuz Group (Арбуз Груп)" За оплату …". The operation is
+    // printed in the statement's language; the details are the bank's own text, Russian in every
+    // copy. A payment in another currency ("-6.60 $ USD Покупка IPR VCREP") carries no tenge: a
+    // Freedom push folded into it lends its own, otherwise reparseLines works it out (freedomTenge).
+    // Spending only, as for Kaspi: money from a person is a payback, own moves and income greyed.
+    match: (n) => n.app === 'Freedom statement',
+    parse(n) {
+      const [head, details = ''] = n.body.split('\n')
+      const m = head.match(/^\d\d\.\d\d\.\d{4} ([-+])([\d,]+\.\d\d) (\S+) ([A-Z]{3}) (.+)$/)
+      const op = m && FREEDOM_OPS.get(m[5])
+      if (!op) return null
+      const value = Number(m[2].replace(/,/g, ''))
+      const spent = (m[1] === '-' ? 1 : -1) * value
+      const money = { amount: spent, currency: m[3], ...(m[4] === 'KZT' ? { kzt: spent } : {}) }
+      const common = { dateOnly: true, operation: op, merchant: details }
+      const gift = details.split('Безвозмездный перевод')
+      const person = gift.length > 1 ? gift[0].replace(/\s+\.\s*$/, '').trim() : ''
+      const named = person && person !== '.' ? person : ''
+      const ownMove = /Перевод с карты на карту|Между своими счетами|Перевод валюты Freedom/.test(details)
+      const asMoneyIn = (kind) => ({ ...common, ...money, amount: -money.amount, ...(money.kzt !== undefined ? { kzt: -money.kzt } : {}), kind })
+      if (m[1] === '+') {
+        if (ownMove) return asMoneyIn('own')
+        if (named) return { ...common, ...money, merchant: named, category: 'transfers', payback: true }
+        // "Пополнение. Возврат денег за заказ 0000000 Arbuz", "Возврат. Отмена покупки": a refund.
+        if (/Возврат/.test(details) || op === 'Покупка' || op === 'Платеж') {
+          const order = details.match(/за заказ\s+\d*\s*(.+)$/)
+          return { ...common, ...money, merchant: order ? order[1].trim() : details }
+        }
+        // Deposit interest ("Пополнение. Выплата процентов по вкладу"), other money in.
+        return asMoneyIn('income')
+      }
+      if (op === 'Перевод') {
+        if (/Между своими счетами/.test(details)) return { ...common, ...money, kind: 'own' }
+        return { ...common, ...money, merchant: named || details, category: 'transfers', transfer: true }
+      }
+      // "ТОО "Arbuz Group (Арбуз Груп)" За оплату …": the company, without its legal form.
+      if (op === 'Платеж') {
+        const company = details.split(/\s+За\s+/)[0].replace(/^(?:ТОО|ИП|АО)\s+/, '').replace(/["«»]/g, '').trim()
+        return { ...common, ...money, merchant: company || details }
+      }
+      if (op === 'Снятие') return { ...common, ...money, category: 'cash' }
+      if (op === 'Другое') return { ...common, ...money, category: 'fees' }
+      // A loan or an overdraft paid back: the spending was the purchase.
+      if (op === 'Платеж по кредиту' || op === 'Погашение' || op === 'Овердрафт') return { ...common, ...money, kind: 'own' }
+      return { ...common, ...money }
+    },
+  },
 ]
+
+// A statement's rows, by the app their lines carry, and the account they are of.
+const STATEMENT_APPS = { 'Kaspi statement': 'kaspi-gold', 'Freedom statement': 'freedom-deposit' }
+const isStatementRow = (n) => Object.hasOwn(STATEMENT_APPS, n.app)
 
 // Local time with its offset, e.g. 2026-11-19T19:23:05+05:00
 function localIso(d) {
@@ -600,12 +654,12 @@ function parse(n, now = new Date(), rules = BUILT_IN_RULES) {
   // Capturing every push matters more than parsing it: a parser that throws on a format nobody
   // has seen yet must not cost the line, so the push is kept with the error instead.
   try {
-    const rule = note.app === 'Manual' || note.app === 'Kaspi statement' ? undefined : ruleFor(note, rules)
+    const rule = note.app === 'Manual' || isStatementRow(note) ? undefined : ruleFor(note, rules)
     const parser = rule ? undefined : PARSERS.find((p) => p.match(note))
     const hit = rule ? applyRule(rule, note) : parser ? parser.parse(note) : null
     if (!hit) return note
     // The account its money moved on: the rule's, or a statement row's (its file's header kind).
-    const account = rule ? rule.account : note.app === 'Kaspi statement' ? note.account || 'kaspi-gold' : undefined
+    const account = rule ? rule.account : isStatementRow(note) ? note.account || STATEMENT_APPS[note.app] : undefined
     if (account && hit.amount !== undefined) hit.account = account
     // Money in, a move between own accounts: understood, listed greyed, never counted.
     if (hit.amount === undefined || hit.kind) return { ...note, ...hit }
@@ -927,7 +981,9 @@ function readLines(text, rules = BUILT_IN_RULES) {
 }
 
 // `deletedOut`, when given, receives what a delete correction took out (Recently Deleted).
-function reparseLines(text, editsText, report, rulesText, deletedOut) {
+// `rates`: monthly rates against the tenge ({"2026-03": {"usd": 0.00195, …}}, the apps' cache of
+// the currency API), for Freedom statement payments in another currency (freedomTenge).
+function reparseLines(text, editsText, report, rulesText, deletedOut, rates) {
   const edits = readEdits(editsText)
   const rules = activeRules(rulesText)
   // Every line first, then in time order: the files are read one after another (Mac-2026.json
@@ -953,7 +1009,7 @@ function reparseLines(text, editsText, report, rulesText, deletedOut) {
     // 2026-11-25: skip only the notification's real duplicate).
     // Not statement rows either: the bank's own list, every row a payment (two identical coffees on
     // one day carry the same noon time); overlapping statements meet through the ids instead.
-    if (n.app !== 'Manual' && n.app !== 'Kaspi statement') {
+    if (n.app !== 'Manual' && !isStatementRow(n)) {
       const key = JSON.stringify([n.app, n.title, n.subtitle, n.body])
       const before = seen.get(key)
       seen.set(key, at(n))
@@ -965,7 +1021,9 @@ function reparseLines(text, editsText, report, rulesText, deletedOut) {
     out.push(p)
   }
   foreignInTenge(out)
-  const merged = mergeStatements(out, statements, report).map((p) => applyEdits(p, edits))
+  const folded = mergeStatements(out, statements, report)
+  freedomTenge(folded, statements, lines, rates)
+  const merged = folded.map((p) => applyEdits(p, edits))
   const deletedAt = (p) => [p.id, ...(p.aliases || [])].map((id) => edits.deleted.get(id)).find((t) => t !== undefined)
   const kept = []
   for (const p of merged) {
@@ -1010,7 +1068,7 @@ function purge(fileText, editsText, nowMs, keepMs) {
 
 // The account a statement (its header's kind: "kaspi-gold") and its rows are of.
 const statementAccount = (s) => s.statement || 'kaspi-gold'
-const rowAccount = (n) => n.account || 'kaspi-gold'
+const rowAccount = (n) => n.account || STATEMENT_APPS[n.app]
 
 // Whether statement `s` lists `day` whole: from <= day < to, and `to` itself only when the
 // statement was issued later (the issue day is partial and never written).
@@ -1031,7 +1089,7 @@ function captured(text, rulesText, editsText) {
   const { lines, unreadable } = readLines(text, rules)
   const out = new Map()
   for (const n of lines) {
-    if (n.app === 'Kaspi statement') continue
+    if (isStatementRow(n)) continue
     const id = pushId(n)
     if (deleted.get(id) !== undefined) continue
     if (!out.has(id)) out.set(id, { ...parse(n, undefined, rules), id })
@@ -1045,8 +1103,9 @@ function captured(text, rulesText, editsText) {
 const statementName = (s) => `${s.from}_${s.to}${s.language ? `-${s.language}` : ''}`
 // A statement row's payment, in any language: account, day, place in the day, signed amount.
 const rowKey = (n) => {
-  const m = String(n.body).match(/^\S+ ([-+]) ([\d\s]+,\d\d) ₸/)
-  return `${rowAccount(n)}|${n.date}|${n.seq}|${m ? m[1] + m[2].replace(/\s/g, '') : n.body}`
+  // "07.12.26 - 1 845,00 ₸" (Kaspi), "07.12.2026 -32,949.00 ₸" (Freedom)
+  const m = String(n.body).match(/^\S+ ([-+]) ?([\d\s,.]+?) (\S+)/)
+  return `${rowAccount(n)}|${n.date}|${n.seq}|${m ? m[1] + m[2].replace(/\s/g, '') + m[3] : n.body}`
 }
 function ownRows(lines, statements, report, sameRows = new Map()) {
   if (!statements.length) return lines
@@ -1065,17 +1124,17 @@ function ownRows(lines, statements, report, sameRows = new Map()) {
     return owners.get(key)
   }
   const mine = (n) => {
-    if (n.app !== 'Kaspi statement' || !n.statement) return true
+    if (!isStatementRow(n) || !n.statement) return true
     const own = owner(n.date, rowAccount(n))
     return !own || own === n.statement
   }
   const kept = lines.filter(mine)
-  const listed = new Set(kept.filter((n) => n.app === 'Kaspi statement').map((n) => `${n.date}|${n.seq}|${n.body}`))
+  const listed = new Set(kept.filter(isStatementRow).map((n) => `${n.date}|${n.seq}|${n.body}`))
   // The same payment in another statement (another language, or the same rows issued again): the
   // same account, day, place in the day and amount. The row shown answers to its id as well, so
   // a correction made on either copy follows the payment.
   const same = new Map()
-  for (const n of kept) if (n.app === 'Kaspi statement' && n.statement) same.set(rowKey(n), n)
+  for (const n of kept) if (isStatementRow(n) && n.statement) same.set(rowKey(n), n)
   for (const n of lines) {
     if (mine(n)) continue
     const shown = same.get(rowKey(n))
@@ -1111,7 +1170,7 @@ function foreignInTenge(list) {
     .map((r) => Math.abs(r.kzt / r.amount))[0]
   let before
   for (const p of list) {
-    if (!/freedom/i.test(p.app)) continue
+    if (p.app !== 'Freedom') continue
     const after = balance(p)
     if (p.amount && p.currency && p.currency !== '₸' && p.kzt === undefined) {
       const known = rate(p)
@@ -1120,6 +1179,51 @@ function foreignInTenge(list) {
       else if (known) p.kzt = Math.round(p.amount * known * 100) / 100
     }
     if (after !== undefined) before = { push: p, value: after }
+  }
+}
+
+// A Freedom statement row in another currency has no tenge (owner, 2026-12-08: the push's, else
+// the month's rate, scaled). The statement says what all of them cost in tenge per operation
+// (`foreign`): the rows a Freedom push lent its tenge keep it, the rest share what is left, each
+// by its amount at its month's rate (the nearest month's; by the amount alone with no rates), so
+// the statement's rows add up to the bank's figure to the tiyn. When another statement shows some
+// of those days, the share is unknown: the rows left take the rate alone.
+const CURRENCY_CODES = { '$': 'usd', '€': 'eur', '₽': 'rub', '¥': 'cny', '₺': 'try', '£': 'gbp' }
+function freedomTenge(list, statements, lines, ratesInput) {
+  const rates = typeof ratesInput === 'string' ? JSON.parse(ratesInput || '{}') : ratesInput || {}
+  const months = Object.keys(rates).sort()
+  const monthIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7))
+  const inTenge = (p) => {
+    const month = String(p.time).slice(0, 7)
+    const nearest = rates[month] ? month : months.slice().sort((a, b) => Math.abs(monthIndex(a) - monthIndex(month)) - Math.abs(monthIndex(b) - monthIndex(month)))[0]
+    const rate = nearest && rates[nearest][CURRENCY_CODES[p.currency] || String(p.currency).toLowerCase()]
+    return rate > 0 ? p.amount / rate : undefined
+  }
+  const round = (x) => Math.round(x * 100) / 100
+  for (const s of statements) {
+    if (!s.foreign) continue
+    const name = statementName(s)
+    for (const [op, spent] of Object.entries(s.foreign)) {
+      const foreignRow = (p) => p.app === 'Freedom statement' && p.statement === name && p.operation === op && p.currency !== '₸'
+      const rows = list.filter((p) => foreignRow(p) && p.amount !== undefined)
+      const open = rows.filter((p) => p.kzt === undefined)
+      if (!open.length) continue
+      const listed = new Set(lines.filter((n) => n.app === 'Freedom statement' && n.statement === name).map((n) => parse(n)).filter(foreignRow).map(pushId))
+      const estimates = open.map(inTenge)
+      if (rows.length !== listed.size) {
+        open.forEach((p, i) => { if (estimates[i] !== undefined) p.kzt = round(estimates[i]) })
+        continue
+      }
+      const rest = spent - rows.filter((p) => p.kzt !== undefined).reduce((sum, p) => sum + p.kzt, 0)
+      const weights = estimates.every((e) => e !== undefined) ? estimates : open.map((p) => p.amount)
+      const total = weights.reduce((a, b) => a + b, 0)
+      if (!total) continue
+      let given = 0
+      open.forEach((p, i) => {
+        p.kzt = i === open.length - 1 ? round(rest - given) : round(rest * weights[i] / total)
+        given += p.kzt
+      })
+    }
   }
 }
 
@@ -1167,7 +1271,7 @@ function mergeStatements(list, statements, report) {
   const rows = new Map() // account|day -> statement payment rows
   const byDay = new Map() // day -> every account's rows (typed entries fold into any)
   for (const p of list) {
-    if (p.app === 'Kaspi statement' && p.amount !== undefined) {
+    if (isStatementRow(p) && p.amount !== undefined) {
       const day = dayOf(p)
       const key = `${p.account}|${day}`
       if (!rows.has(key)) rows.set(key, [])
@@ -1186,9 +1290,11 @@ function mergeStatements(list, statements, report) {
       row.time = other.time
       row.dateOnly = false
     }
+    // A Freedom payment in another currency: the statement gives no tenge, the push may.
+    if (row.kzt === undefined && other.kzt !== undefined) row.kzt = other.kzt
   }
   // A push of an account some statement lists (a rule gave it `account`).
-  const accountPush = (p) => p.app !== 'Kaspi statement' && Boolean(p.account) && p.amount !== undefined
+  const accountPush = (p) => !isStatementRow(p) && Boolean(p.account) && p.amount !== undefined
   // Pushes find their rows first, all of them on their own day, then the rest on the day before or
   // after with the same name (a push stamped 00:01 for a payment the bank dates the day before; at
   // a statement's edge that neighbour may be the only covered day).
@@ -1196,7 +1302,9 @@ function mergeStatements(list, statements, report) {
   const pushes = list.filter((p) => accountPush(p) && near(p))
   const matched = new Map() // push -> [row, how]
   const take = (p, candidates, how, needName) => {
-    const free = candidates.filter((r) => !used.has(r) && r.kzt === p.kzt)
+    // The same tenge; a row without tenge (Freedom, another currency): the same amount and currency.
+    const same = (r) => r.kzt !== undefined ? r.kzt === p.kzt : r.amount === p.amount && r.currency === p.currency
+    const free = candidates.filter((r) => !used.has(r) && same(r))
     const row = free.find((r) => sameMerchant(r.merchant, p.merchant)) || (needName ? undefined : free[0])
     if (!row) return
     used.add(row)
@@ -1204,7 +1312,9 @@ function mergeStatements(list, statements, report) {
   }
   for (const p of pushes) take(p, rowsOf(p, dayOf(p)), 'push folded', false)
   for (const p of pushes.filter((q) => !matched.has(q))) {
-    take(p, [-1, 1].flatMap((d) => rowsOf(p, shiftDay(dayOf(p), d))), 'push folded (next to its day)', true)
+    // Freedom names a payment differently in a push and in its statement ("Arbuz.kz", "Arbuz Group
+    // (Арбуз Груп)"): there the amount alone decides.
+    take(p, [-1, 1].flatMap((d) => rowsOf(p, shiftDay(dayOf(p), d))), 'push folded (next to its day)', p.account === 'kaspi-gold')
   }
   const out = []
   for (const p of list) {
@@ -1305,6 +1415,13 @@ const STATEMENT_WORDS = new Set(`
   бастап дейінгі қолжетімді валютасы төлем басқа
 `.split(/\s+/).filter(Boolean))
 function anonymizeStatement(text) {
+  // A layout (layoutRows) keeps every piece's page and place: only its text is masked.
+  if (String(text).startsWith(LAYOUT)) {
+    return LAYOUT + String(text).slice(LAYOUT.length).split('\n').map((l) => {
+      const parts = l.split('\t')
+      return parts.length < 4 ? l : [...parts.slice(0, 3), anonymizeStatement(parts.slice(3).join('\t'))].join('\t')
+    }).join('\n')
+  }
   return String(text || '').replace(/\d/g, '0').replace(/[\p{L}]+/gu, (word) => {
     // A lone lowercase letter is a preposition (в, с, и); a capital one may be a name's initial.
     if (STATEMENT_WORDS.has(word.toLowerCase()) || (word.length === 1 && word === word.toLowerCase())) return word
@@ -1323,6 +1440,7 @@ function anonymizeStatement(text) {
 // gets the same ids and two identical coffees stay two. The day the statement was issued on is
 // partial: its rows are left out (the next statement brings it whole). Throws on anything else.
 function parseStatement(text) {
+  if (String(text).startsWith(LAYOUT)) return parseFreedomStatement(String(text))
   const all = String(text).split('\n').map((l) => l.trim())
   const full = all.join('\n')
   if (!/Kaspi Gold/.test(full)) throw new Error('not a Kaspi Gold statement')
@@ -1364,6 +1482,154 @@ function parseStatement(text) {
     // The statement lists a day newest first: count from its oldest.
     bodies.slice().reverse().forEach((body, i) => {
       out.push({ app: 'Kaspi statement', time: `${date}T12:00:00+05:00`, date, seq: i + 1, body, statement: name })
+    })
+  }
+  return out
+}
+
+// A Freedom Deposit Card statement (bankffin.kz) in Russian, English or Kazakh: what the period and
+// the issue day are called, and every operation (the same words in the summary and in the rows)
+// with the Russian one it means.
+const FREEDOM_LANGUAGES = [
+  {
+    period: /за период с (\d\d)\.(\d\d)\.(\d{4}) по (\d\d)\.(\d\d)\.(\d{4})/,
+    issued: /^Дата: (\d\d)\.(\d\d)\.(\d{4})$/m,
+    ops: ['Платеж', 'Перевод', 'Покупка', 'Снятие', 'Платеж по кредиту', 'Пополнение', 'Сумма в обработке', 'Погашение', 'Овердрафт', 'Другое'],
+  },
+  {
+    code: 'en',
+    period: /for the period from (\d\d)\.(\d\d)\.(\d{4}) to (\d\d)\.(\d\d)\.(\d{4})/,
+    issued: /^Date: (\d\d)\.(\d\d)\.(\d{4})$/m,
+    ops: ['Payment', 'Transfer', 'Acquiring', 'Withdrawal', 'Credit payment', 'Replenishment', 'Pending amount', 'Repayment', 'Overdraft', 'Others'],
+  },
+  {
+    code: 'kz',
+    period: /(\d\d)\.(\d\d)\.(\d{4})-(\d\d)\.(\d\d)\.(\d{4})\s+кезеңі/,
+    issued: /^Күні: (\d\d)\.(\d\d)\.(\d{4})$/m,
+    ops: ['Төлем', 'Аудару', 'Сатып алу', 'Қолма-қол ақша алу', 'Несие бойынша төлем', 'Толықтыру', 'Сома қарастырылып жатыр', 'Қарызды өтеу', 'Овердрафт', 'Басқа'],
+  },
+]
+const FREEDOM_OPS = new Map(FREEDOM_LANGUAGES.flatMap((l) => l.ops.map((word, i) => [word, FREEDOM_LANGUAGES[0].ops[i]])))
+
+// The text of a PDF whose rows PDFKit's plain text interleaves (Freedom: a row's details wrap
+// around it in their own column, and rows meet at a page break) comes from the apps as its pieces
+// with their place: "layout", then one "page\ty\tx\ttext" line per piece (StatementImport). A row
+// starts with its date in the first column; the details column's pieces (x ≈ 384) belong to the
+// row whose block they sit in: a row's details are centred on it, ~12.7 pt apart, and rows are
+// ≥ 22 pt apart. Details left at the bottom of a page go to the next page's first row, details at
+// the top of a page with no row to the previous page's last one.
+const LAYOUT = 'layout\n'
+function layoutRows(text) {
+  const pieces = text.slice(LAYOUT.length).split('\n').filter(Boolean).map((l) => {
+    const [page, y, x, ...rest] = l.split('\t')
+    return { page: Number(page), y: Number(y), x: Number(x), text: rest.join('\t') }
+  })
+  const rows = []
+  let carry = []
+  for (const page of [...new Set(pieces.map((p) => p.page))]) {
+    const on = pieces.filter((p) => p.page === page)
+    const items = on.filter((p) => p.x >= 60 && p.x < 150 && /^\d\d\.\d\d\.\d{4}(?: [-+]|$)/.test(p.text)).map((start) => ({
+      y: start.y,
+      row: {
+        y: start.y,
+        // The row's own columns; PDFKit may cut its line in two ("01.12.2026", "+4.57 ₸ KZT …").
+        head: on.filter((p) => p.x < 370 && Math.abs(p.y - start.y) < 2).sort((a, b) => a.x - b.x).map((p) => p.text).join(' '),
+        details: [],
+      },
+    }))
+    for (const p of on) if (p.x >= 380 && p.x < 390) items.push({ y: p.y, text: p.text })
+    items.sort((a, b) => b.y - a.y)
+    const blocks = []
+    let last
+    for (const item of items) {
+      if (last === undefined || last - item.y > 16) blocks.push([])
+      blocks[blocks.length - 1].push(item)
+      last = item.y
+    }
+    blocks.forEach((block, i) => {
+      const own = block.filter((item) => item.row)
+      const details = block.filter((item) => !item.row)
+      if (!own.length) {
+        if (i === 0 && rows.length && !carry.length) rows[rows.length - 1].details.push(...details.map((d) => ({ y: -Infinity, text: d.text })))
+        else if (i === blocks.length - 1) carry = details.map((d) => ({ y: Infinity, text: d.text }))
+        else throw new Error(`details with no row on page ${page}`)
+        return
+      }
+      if (own.length > 1) throw new Error(`two rows read as one on page ${page}`)
+      const row = own[0].row
+      row.details = [...carry, ...details]
+      carry = []
+      rows.push(row)
+    })
+  }
+  if (carry.length) throw new Error('details with no row at the end')
+  return { rows, text: pieces.map((p) => p.text).join('\n') }
+}
+
+// Freedom Deposit Card statement (layoutRows) -> a header {"statement": "freedom-deposit", "from",
+// "to", "issued", "foreign"} and one line per row {"app": "Freedom statement", …} as for Kaspi.
+// Checked against the bank's summary per operation, to the tiyn: the bank counts a transfer in as
+// well as out (both as minus), and an operation's payments in another currency in tenge, which
+// the rows do not give: what the summary says beyond the tenge rows is kept as `foreign`
+// ({"Покупка": 233968.81}, spent), so the rows' tenge can be made to add up to it (freedomTenge).
+function parseFreedomStatement(text) {
+  if (!text.includes('bankffin.kz')) throw new Error('not a Freedom statement')
+  const { rows, text: full } = layoutRows(text)
+  const language = FREEDOM_LANGUAGES.find((l) => l.period.test(full))
+  if (!language) throw new Error('no statement period found')
+  const p = full.match(language.period)
+  const from = `${p[3]}-${p[2]}-${p[1]}`
+  const to = `${p[6]}-${p[5]}-${p[4]}`
+  const i = full.match(language.issued)
+  const issued = i ? `${i[3]}-${i[2]}-${i[1]}` : to
+  const cents = (s) => Math.round(Number(s.replace(/,/g, '')) * 100)
+  const said = new Map()
+  for (const m of full.matchAll(/^(.+?) ([-+]?[\d,]+\.\d\d)₸$/gm)) {
+    const op = language.ops.includes(m[1]) && FREEDOM_OPS.get(m[1])
+    if (op && !said.has(op)) said.set(op, cents(m[2]))
+  }
+  if (!said.has('Покупка')) throw new Error('no summary of operations found')
+  const tenge = new Map()
+  const foreign = new Map()
+  const lines = []
+  for (const row of rows) {
+    const m = row.head.match(/^(\d\d)\.(\d\d)\.(\d{4}) ([-+])([\d,]+\.\d\d) (\S+) ([A-Z]{3}) (.+)$/)
+    const word = m && language.ops.filter((o) => m[8] === o || m[8].startsWith(`${o} `)).sort((a, b) => b.length - a.length)[0]
+    if (!word) throw new Error(`a row nobody reads: ${row.head.slice(0, 10)}`)
+    const op = FREEDOM_OPS.get(word)
+    const c = (m[4] === '-' ? -1 : 1) * cents(m[5])
+    if (m[7] === 'KZT') tenge.set(op, (tenge.get(op) || 0) + (op === 'Перевод' ? -Math.abs(c) : c))
+    else foreign.set(op, (foreign.get(op) || 0) + c)
+    // The line's own text after the operation sits on the row's line, among its details.
+    const inline = m[8].slice(word.length).trim()
+    const details = [...row.details, ...(inline ? [{ y: row.y, text: inline }] : [])].sort((a, b) => b.y - a.y)
+    lines.push({
+      date: `${m[3]}-${m[2]}-${m[1]}`,
+      body: `${m[1]}.${m[2]}.${m[3]} ${m[4]}${m[5]} ${m[6]} ${m[7]} ${word}\n${details.map((d) => d.text).join(' ').replace(/\s+/g, ' ').trim()}`,
+    })
+  }
+  const spentAbroad = {}
+  for (const op of new Set([...said.keys(), ...tenge.keys(), ...foreign.keys()])) {
+    const rest = (said.get(op) || 0) - (tenge.get(op) || 0)
+    if (!foreign.has(op)) {
+      if (rest) throw new Error(`${op}: the rows add up to ${((tenge.get(op) || 0) / 100).toFixed(2)} ₸, the statement says ${((said.get(op) || 0) / 100).toFixed(2)} ₸`)
+      continue
+    }
+    // What the payments in another currency cost, in tenge: the same direction as they went.
+    if (!rest || Math.sign(rest) !== Math.sign(foreign.get(op))) throw new Error(`${op}: the payments in other currencies do not add up`)
+    spentAbroad[op] = -rest / 100
+  }
+  const name = statementName({ from, to, language: language.code })
+  const out = [{ statement: 'freedom-deposit', from, to, issued, ...(language.code ? { language: language.code } : {}), ...(Object.keys(spentAbroad).length ? { foreign: spentAbroad } : {}) }]
+  const byDay = new Map()
+  for (const l of lines) {
+    if (!byDay.has(l.date)) byDay.set(l.date, [])
+    byDay.get(l.date).push(l.body)
+  }
+  for (const [date, bodies] of byDay) {
+    if (date === issued) continue
+    bodies.slice().reverse().forEach((body, n) => {
+      out.push({ app: 'Freedom statement', time: `${date}T12:00:00+05:00`, date, seq: n + 1, body, statement: name })
     })
   }
   return out
