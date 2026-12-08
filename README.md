@@ -1,5 +1,10 @@
 # expenses-capture — the parser of payment notifications
 
+> **Archived (2026-12-08).** The Expenses apps no longer run `parse.js`: it was ported to Swift
+> (`ExpensesParser` in [Erel3/expenses](https://github.com/Erel3/expenses)), held to every call
+> this suite made into it (golden cases) and to real data. This repository stays as the reference
+> that port was checked against; it is not maintained.
+
 `parse.js` reads what the Expenses apps saved: every bank notification as it came, payments typed
 in by hand, Kaspi Gold statements and the apps' corrections. It runs in both apps
 (JavaScriptCore) and in node (`just test`, `just reparse`).
